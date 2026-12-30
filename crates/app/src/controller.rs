@@ -242,12 +242,19 @@ impl Controller {
         self.notify_if_unseen(title, text, is_problem);
     }
 
+    /// Never shows anything during tests.
+    fn notify(&self, title: &str, text: &str) {
+        if !cfg!(test) {
+            self.0.shell.notify(title, text);
+        }
+    }
+
     fn notify_if_unseen(&self, title: &str, text: &str, is_problem: bool) {
         let wanted = self.current().config.output.notify;
         let window = lock(&self.0.window).clone();
         let is_seen = window.is_some_and(|w| w.input(|i| i.focused));
         if !is_seen && (wanted || is_problem) {
-            self.0.shell.notify(title, text);
+            self.notify(title, text);
         }
     }
 
@@ -278,7 +285,7 @@ impl Controller {
         if let Some(problem) = problem.filter(|_| is_new)
             && lock(&self.0.window).is_none()
         {
-            self.0.shell.notify("Slipstream is not recording", &problem);
+            self.notify("Slipstream is not recording", &problem);
         }
     }
 
@@ -378,7 +385,7 @@ impl Controller {
         if is_missing {
             let text = "Plug in to record, or allow recording on battery in Settings.";
             // The replay page says so anyway, but this may be a hotkey.
-            self.0.shell.notify("Not recording", text);
+            self.notify("Not recording", text);
         }
         is_missing
     }
@@ -580,7 +587,7 @@ impl Controller {
         let version = Version::current();
         if is_well {
             let text = format!("This is version {version}.");
-            self.0.shell.notify("Slipstream is up to date", &text);
+            self.notify("Slipstream is up to date", &text);
         } else {
             let text = format!("The new version did not start, so you are back on {version}.");
             self.report(Notice::Problem(text.clone()), "Update failed", &text);
@@ -654,7 +661,7 @@ impl Controller {
             !std::mem::replace(&mut current.explained_tray, true) && current.config.output.notify
         };
         if explain {
-            self.0.shell.notify(
+            self.notify(
                 "Slipstream is still running",
                 "Click the tray icon to open it again. To quit, right-click the icon.",
             );
@@ -662,7 +669,7 @@ impl Controller {
     }
 
     pub fn window_failed(&self, reason: &str) {
-        self.0.shell.notify(
+        self.notify(
             "Slipstream could not open its window",
             &format!("{reason}. The hotkeys and tray menu still work."),
         );
