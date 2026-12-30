@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slipstream_core::Ticks;
 use slipstream_media::{Compositor, PictureReader, SAMPLE_RATE, SoundReader, Sprite, probe};
@@ -17,6 +17,10 @@ pub const WAVE_RATE: u32 = 50;
 const MOST_BYTES: usize = 96 << 20;
 /// Files and the graphics card are let go after this long without work.
 const IDLE: Duration = Duration::from_secs(4);
+/// A failure can pass, such as when a game keeps the graphics card busy or a
+/// file is still being copied. The wait doubles every time.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const MOST_TRIES: u32 = 7;
 
 /// How tall an image should be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +67,8 @@ struct State {
     /// With the count of `uses` when it was last asked for.
     frames: HashMap<FrameKey, (Answer, u64)>,
     media: HashMap<PathBuf, Option<Result<Media, String>>>,
+    failed_frames: HashMap<FrameKey, Failure>,
+    failed_media: HashMap<PathBuf, Failure>,
     waves: HashMap<(PathBuf, usize), Wave>,
     /// The newest is done first, as it is what is on screen now.
     wanted: Vec<FrameKey>,
@@ -71,6 +77,31 @@ struct State {
     bytes: usize,
     uses: u64,
     quits: bool,
+}
+
+struct Failure {
+    at: Instant,
+    tries: u32,
+    is_waiting: bool,
+}
+
+impl Failure {
+    fn after(last: Option<Self>) -> Self {
+        Self {
+            at: Instant::now(),
+            tries: last.map_or(0, |f| f.tries) + 1,
+            is_waiting: true,
+        }
+    }
+
+    /// True once whenever it is time to try again.
+    fn is_due(&mut self) -> bool {
+        let is_due = self.is_waiting
+            && self.tries < MOST_TRIES
+            && self.at.elapsed() >= FIRST_RETRY * (1 << (self.tries - 1));
+        self.is_waiting &= !is_due;
+        is_due
+    }
 }
 
 impl Shared {
@@ -110,7 +141,17 @@ impl Thumbnails {
         let key = (path.to_owned(), time.0, size);
         if let Some((answer, used)) = state.frames.get_mut(&key) {
             *used = uses;
-            return answer.clone().flatten();
+            let answer = answer.clone().flatten();
+            if answer.is_none()
+                && state
+                    .failed_frames
+                    .get_mut(&key)
+                    .is_some_and(Failure::is_due)
+            {
+                state.wanted.push(key);
+                self.shared.changed.notify_all();
+            }
+            return answer;
         }
         state.frames.insert(key.clone(), (None, uses));
         state.wanted.push(key);
@@ -122,8 +163,16 @@ impl Thumbnails {
     /// What kind of file it is.
     pub fn media(&self, path: &Path) -> Option<Result<Media, String>> {
         let mut state = self.shared.lock();
-        if let Some(answer) = state.media.get(path) {
-            return answer.clone();
+        if let Some(answer) = state.media.get(path).cloned() {
+            if state
+                .failed_media
+                .get_mut(path)
+                .is_some_and(Failure::is_due)
+            {
+                state.wanted_media.push(path.to_owned());
+                self.shared.changed.notify_all();
+            }
+            return answer;
         }
         state.media.insert(path.to_owned(), None);
         state.wanted_media.push(path.to_owned());
@@ -151,6 +200,8 @@ impl Thumbnails {
     pub fn forget(&self, path: &Path) {
         let mut state = self.shared.lock();
         state.media.remove(path);
+        state.failed_media.remove(path);
+        state.failed_frames.retain(|(p, ..), _| p != path);
         state.waves.retain(|(p, _), _| p != path);
         state.frames.retain(|(p, ..), _| p != path);
         state.wanted.retain(|(p, ..)| p != path);
@@ -182,6 +233,10 @@ impl State {
         let Some((answer, _)) = self.frames.get_mut(&key) else {
             return;
         };
+        let last = self.failed_frames.remove(&key);
+        if image.is_none() {
+            self.failed_frames.insert(key, Failure::after(last));
+        }
         self.bytes += image.as_ref().map_or(0, |i| i.pixels.len());
         *answer = Some(image);
         if self.bytes <= MOST_BYTES {
@@ -232,8 +287,14 @@ fn draw_frames(shared: &Shared) {
         match work {
             Work::Media(path) => {
                 let answer = probe(&path).map_err(|e| e.to_string());
-                if let Some(slot) = shared.lock().media.get_mut(&path) {
+                let mut state = shared.lock();
+                let last = state.failed_media.remove(&path);
+                if let Some(slot) = state.media.get_mut(&path) {
+                    let has_failed = answer.is_err();
                     *slot = Some(answer);
+                    if has_failed {
+                        state.failed_media.insert(path, Failure::after(last));
+                    }
                 }
             }
             Work::Frame(key) => {
@@ -278,7 +339,12 @@ impl Artist {
         let Some((_, reader)) = &mut self.open else {
             return Ok(None);
         };
-        let Some(frame) = reader.frame_near(Ticks(*time))? else {
+        // Some files have nothing there, but always something at the start.
+        let time = match reader.frame_near(Ticks(*time)) {
+            Ok(Some(_)) => Ticks(*time),
+            _ => Ticks::ZERO,
+        };
+        let Some(frame) = reader.frame_near(time)? else {
             return Ok(None);
         };
         let (width, height) = frame.size();

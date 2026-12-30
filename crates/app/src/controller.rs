@@ -20,6 +20,8 @@ use slipstream_update::Version;
 use slipstream_win::now;
 
 use crate::accounts::Accounts;
+use crate::app_tiles::Choice;
+use crate::known_apps::KnownApps;
 use crate::sharing::{self, Folders, Outcome, Sharing, Task};
 use crate::updater::{Host, UpdateState, Updater};
 use crate::watch::{self, App, Decision, Hold, Watcher};
@@ -76,6 +78,7 @@ struct Inner {
     export: Mutex<Option<Export>>,
     accounts: Mutex<Accounts>,
     watcher: Mutex<Watcher>,
+    known_apps: Mutex<KnownApps>,
     sharing: Mutex<Option<Sharing>>,
     /// Present while the window is open.
     window: Mutex<Option<egui::Context>>,
@@ -114,6 +117,7 @@ impl Controller {
             accounts: Mutex::new(Accounts::load(&path.with_file_name("accounts"))),
             sharing: Mutex::new(None),
             watcher: Mutex::new(Watcher::new()),
+            known_apps: Mutex::new(KnownApps::load(path.with_file_name("apps.json"))),
             path,
             default_folder,
             total_ram,
@@ -365,16 +369,34 @@ impl Controller {
         self.current().app.as_ref().map(|a| a.name.clone())
     }
 
-    /// Names of applications with a window, for choosing from.
-    pub fn open_apps(&self) -> Vec<String> {
-        let mut names: Vec<_> = lock(&self.0.watcher)
-            .look()
-            .into_iter()
-            .map(|a| a.name)
+    /// Applications to choose from: those open now, and those seen before.
+    pub fn app_choices(&self) -> Vec<Choice> {
+        let open = lock(&self.0.watcher).look();
+        let mut known = lock(&self.0.known_apps);
+        known.note(&open);
+        let mut choices: Vec<_> = known
+            .list()
+            .iter()
+            .map(|a| Choice {
+                name: a.name.clone(),
+                program: Some(a.program.clone()),
+                is_open: open.iter().any(|o| o.name == a.name),
+            })
             .collect();
-        names.sort_by_cached_key(|n| n.to_lowercase());
-        names.dedup();
-        names
+        for app in open {
+            if !choices.iter().any(|c| c.name == app.name) {
+                choices.push(Choice {
+                    name: app.name,
+                    program: Some(app.program),
+                    is_open: true,
+                });
+            }
+        }
+        choices
+    }
+
+    pub fn forget_app(&self, name: &str) {
+        lock(&self.0.known_apps).forget(name);
     }
 
     #[cfg(test)]
@@ -394,7 +416,9 @@ impl Controller {
     fn follow(&self) {
         let looks = self.current().config.apps.mode != AppMode::Always;
         let open = if looks {
-            lock(&self.0.watcher).look()
+            let open = lock(&self.0.watcher).look();
+            lock(&self.0.known_apps).note(&open);
+            open
         } else {
             vec![]
         };

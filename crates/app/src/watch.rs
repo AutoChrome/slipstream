@@ -173,6 +173,7 @@ mod tests {
             window: WindowId(window),
             name: name.into(),
             file: None,
+            program: Default::default(),
             area,
             is_minimised: false,
         }

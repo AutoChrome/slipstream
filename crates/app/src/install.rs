@@ -217,6 +217,7 @@ fn delete_settings(folder: &Path) -> io::Result<()> {
         "config.broken.toml",
         "last-update-check",
         "accounts",
+        "apps.json",
     ] {
         delete(&folder.join(name))?;
     }

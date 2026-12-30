@@ -8,12 +8,14 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod app_tiles;
 mod clips;
 mod controller;
 mod editor;
 mod format;
 mod icons;
 mod install;
+mod known_apps;
 mod replay;
 mod settings;
 mod setup;

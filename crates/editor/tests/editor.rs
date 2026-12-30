@@ -456,6 +456,35 @@ fn thumbnails_and_waveforms_arrive() {
     }
 }
 
+#[test]
+#[ignore = "needs ffmpeg and a GPU"]
+fn thumbnails_try_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = flashes(dir.path(), "source.mp4", 6);
+    // Half a file, as while it is being copied.
+    let copy = dir.path().join("copy.mp4");
+    let whole = std::fs::read(&source).unwrap();
+    std::fs::write(&copy, &whole[..whole.len() / 2]).unwrap();
+    let thumbnails = Thumbnails::new(|| {}).unwrap();
+    let wait = |what: &str, is_there: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !is_there() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let picture = || thumbnails.frame(&copy, millis(3_000), Size::Card);
+    wait("failure", &|| {
+        picture().is_none() && matches!(thumbnails.media(&copy), Some(Err(_)))
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(picture().is_none());
+    // It may be being read at this moment, but must not stay in use.
+    wait("free file", &|| std::fs::write(&copy, &whole).is_ok());
+    wait("media", &|| matches!(thumbnails.media(&copy), Some(Ok(_))));
+    wait("picture", &|| picture().is_some());
+}
+
 /// The colour at a place in the picture at one second, as red, green and blue.
 fn colour_at(path: &Path, x: u32, y: u32) -> [i32; 3] {
     let tail = format!(

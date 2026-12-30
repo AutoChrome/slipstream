@@ -146,7 +146,8 @@ Windows' reader has habits that `media` corrects, each guarded by a test:
 - Changing speed keeps the pitch (WSOLA).
 - If a project is only cuts of one clip, export can copy the video without
   encoding it. It then has to start at a keyframe.
-- Thumbnails and waveforms are only kept in RAM, up to 96 MB.
+- Thumbnails and waveforms are only kept in RAM, up to 96 MB. One that fails is tried
+  again a few times, after longer and longer waits.
 - An export carries on when the window is closed.
 
 ## Setup
@@ -220,6 +221,9 @@ chosen application is closed or opened again.
   alone the title is used.
 - An exact name beats a close one, so a launcher gives way to its game, but never in
   the middle of a recording.
+- Applications seen while a list is in use, or while its tiles are on screen, are kept
+  in `apps.json` beside the settings, so they can be ticked while closed. It holds
+  names and places of programs, never window titles or times.
 - While something is on hold, recording by hand is refused with the reason.
 
 ## Power

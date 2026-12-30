@@ -1,12 +1,14 @@
 //! The parts of the Windows desktop that Slipstream uses: tray icon, global
 //! hotkeys, notifications, single instance, installation, folder picker and system facts.
 
+mod icon;
 mod installed;
 mod instance;
 mod secret;
 mod system;
 mod tray;
 
+pub use icon::{ProgramIcon, program_icon};
 pub use installed::{
     APP_KEY, create_shortcut, installed_folder, register, start_menu_folder, unregister,
 };

@@ -11,7 +11,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers, Pos2, Role, Vec2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use slipstream_core::Ticks;
 use slipstream_core::config::Config;
 use slipstream_engine::State;
@@ -741,10 +744,18 @@ fn recording_follows_the_chosen_apps() {
     let mut windows = slipstream_capture::open_apps(&mut Default::default());
     windows.retain(|a| !a.is_minimised);
     let mut game = windows.into_iter().max_by_key(|a| a.area).unwrap();
-    (game.name, game.file) = ("Test Game 2".into(), None);
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    (game.name, game.file) = ("Test Game 2".into(), Some("testgame".into()));
+    game.program = windows.join("explorer.exe");
     let mut bank = game.clone();
-    bank.name = "My Bank".into();
-    controller.pretend_open(vec![]);
+    (bank.name, bank.file) = ("My Bank".into(), Some("bank".into()));
+    bank.program = windows.join("System32").join("notepad.exe");
+    let mut beta = bank.clone();
+    beta.name = "Test Game 2 Launcher".into();
+    // All were open once, and are remembered.
+    controller.pretend_open(vec![game.clone(), bank.clone(), beta]);
+    controller.app_choices();
+    controller.pretend_open(vec![bank.clone()]);
     controller.power_changed(slipstream_shell::PowerSource::default());
 
     let mut closed = Closed::Dismissed;
@@ -763,13 +774,22 @@ fn recording_follows_the_chosen_apps() {
         let field = h.get_all_by_role(Role::TextInput).next().unwrap();
         field.type_text(name);
         h.run_steps(2);
-        click(h, "Add");
+        click(h, "Add by name");
     };
     click(&mut harness, "Settings");
     choose(&mut harness, "Only for chosen apps");
-    harness.get_by_label("No apps yet");
-    add(&mut harness, "test-game");
-    harness.get_by_label("Remove test-game");
+    let ticked = |h: &Harness<'_>, name: &str| {
+        let tile = h.get_by_role_and_label(Role::CheckBox, name);
+        tile.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    add(&mut harness, "Typed app");
+    assert!(ticked(&harness, "Typed app"));
+    click(&mut harness, "Typed app");
+    assert!(harness.query_by_label("Typed app").is_none());
+    assert!(!ticked(&harness, "Test Game 2"));
+    click(&mut harness, "Test Game 2");
+    assert!(ticked(&harness, "Test Game 2"));
+    assert!(!ticked(&harness, "Test Game 2 Launcher"));
     settle(&mut harness, 200);
     picture(&mut harness, "apps-only.png");
     click(&mut harness, "Apply changes");
@@ -800,7 +820,10 @@ fn recording_follows_the_chosen_apps() {
     // Everything but one application, which ends a recording.
     click(&mut harness, "Settings");
     choose(&mut harness, "Except for chosen apps");
-    add(&mut harness, "my bank");
+    settle(&mut harness, 200);
+    click(&mut harness, "My Bank");
+    settle(&mut harness, 200);
+    picture(&mut harness, "apps-except.png");
     click(&mut harness, "Apply changes");
     wait_for(&mut harness, "replay", is(State::Recording));
     assert!(matches!(
@@ -821,7 +844,7 @@ fn recording_follows_the_chosen_apps() {
     let saved = Config::load(&setup.config).unwrap().apps;
     assert_eq!(
         (saved.only, saved.except),
-        (vec!["test-game".into()], vec!["my bank".into()])
+        (vec!["Test Game 2".into()], vec!["My Bank".into()])
     );
     drop(harness);
     controller.stop();

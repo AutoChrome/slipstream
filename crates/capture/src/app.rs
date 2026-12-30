@@ -37,6 +37,7 @@ pub struct OpenApp {
     pub name: String,
     /// Name of the program's file, if that says anything.
     pub file: Option<String>,
+    pub program: PathBuf,
     /// In pixels.
     pub area: i64,
     pub is_minimised: bool,
@@ -67,6 +68,7 @@ pub fn open_apps(names: &mut AppNames) -> Vec<OpenApp> {
                 window: w.id,
                 name,
                 file,
+                program: path,
                 area: side(place.left, place.right) * side(place.top, place.bottom),
                 is_minimised,
             })

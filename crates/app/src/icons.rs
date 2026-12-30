@@ -36,6 +36,7 @@ pub enum Icon {
     Back,
     Pick,
     Share,
+    Tick,
 }
 
 /// Paints into a square. Coordinates below run from 0 to 24.
@@ -190,6 +191,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
                 painter.circle_filled(at(x, 12.0), 1.7 * unit, colour);
             }
         }
+        Icon::Tick => line(&[(5.0, 12.5), (10.0, 17.5), (19.0, 7.0)]),
         Icon::Share => {
             line(&[(12.0, 15.0), (12.0, 3.5)]);
             line(&[(7.5, 8.0), (12.0, 3.5), (16.5, 8.0)]);
