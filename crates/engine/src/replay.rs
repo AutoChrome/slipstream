@@ -209,6 +209,7 @@ impl Replay {
             audio: vec![],
             audio_problems: vec![],
             info: None,
+            is_fresh: false,
             state: State::Starting,
             retry_at: None,
             pending: vec![],
@@ -417,6 +418,9 @@ struct Worker {
     audio_problems: Vec<(AudioSource, String)>,
     /// Describes the footage in `ring`.
     info: Option<StreamInfo>,
+    /// Whether the footage held is from the recorder that runs now. After a
+    /// pause it is not at first, and may show another application.
+    is_fresh: bool,
     state: State,
     retry_at: Option<Ticks>,
     pending: Vec<PendingSave>,
@@ -575,7 +579,7 @@ impl Worker {
         let Some(wanted) = self.wanted.as_ref().filter(|w| w.until.is_none()) else {
             return;
         };
-        if self.active.is_some() || self.recorder.is_none() {
+        if self.active.is_some() || self.recorder.is_none() || !self.is_fresh {
             return;
         }
         let (Some(info), Some(end)) = (self.info.clone(), self.ring.received_until(TrackId::Video))
@@ -674,6 +678,7 @@ impl Worker {
                 self.ring.clear_video();
                 self.dropped.clear();
                 self.info = Some(info);
+                self.is_fresh = true;
             }
             VideoEvent::Packet(packet) => {
                 let keyframe = packet.keyframe;
@@ -781,6 +786,7 @@ impl Worker {
 
     fn start_recorder(&mut self) {
         self.stop_recorder();
+        self.is_fresh = false;
         self.retry_at = None;
         let result = target(&self.settings.source).and_then(|target| {
             VideoRecorder::start(

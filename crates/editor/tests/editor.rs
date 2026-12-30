@@ -14,7 +14,7 @@ use slipstream_core::config::Codec;
 use slipstream_editor::{
     Export, ExportSettings, Mixer, Player, Size, Thumbnails, WAVE_RATE, copy_start, probe,
 };
-use slipstream_project::{ChromaKey, Look, Project};
+use slipstream_project::{ChromaKey, Look, Project, Text};
 use slipstream_win::MediaRuntime;
 
 fn run(program: &str, args: &str, file: &Path, more: &[&str]) -> Vec<u8> {
@@ -533,6 +533,39 @@ fn the_video_shows_through_a_png() {
     near(colour_at(&made, 620, 180), [32, 64, 192]);
     near(colour_at(&made, 200, 180), [32, 64, 192]);
     near(colour_at(&made, 440, 180), [250, 30, 20]);
+}
+
+#[test]
+#[ignore = "needs ffmpeg and a GPU"]
+fn text_is_part_of_an_export() {
+    let _runtime = MediaRuntime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("video.mp4");
+    run(
+        "ffmpeg",
+        "-f lavfi -i color=0x2040C0:s=640x360:r=60:d=2 -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p -colorspace bt709 -c:v libx264 -crf 8",
+        &video,
+        &[],
+    );
+    let mut project = Project::new(640, 360, 60);
+    project.add(probe(&video).unwrap(), 0, Ticks::ZERO);
+    let _ = project.add_layer();
+    // A full block, so the middle of the picture is all letter.
+    let text = Text {
+        content: "\u{2588}\u{2588}".into(),
+        font: "Consolas".into(),
+        size: 0.4,
+        colour: [250, 30, 20],
+        ..Text::default()
+    };
+    project.add_text(text, 1, Ticks::ZERO);
+    let made = export(&project, settings(dir.path(), "titled"));
+    let near = |found: [i32; 3], wanted: [i32; 3]| {
+        let is_near = found.iter().zip(wanted).all(|(a, b)| (a - b).abs() <= 8);
+        assert!(is_near, "found {found:?}, wanted {wanted:?}");
+    };
+    near(colour_at(&made, 300, 180), [250, 30, 20]);
+    near(colour_at(&made, 20, 20), [32, 64, 192]);
 }
 
 #[test]

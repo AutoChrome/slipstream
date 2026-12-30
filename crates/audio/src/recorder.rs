@@ -418,9 +418,15 @@ mod tests {
         ] {
             let sound = hear(&parts);
             let (is_a, is_b) = (loudness(&sound, A), loudness(&sound, B));
-            println!("{parts:?}: {is_a:.1}, {is_b:.1}");
+            // Whatever else the computer plays is heard too, but not as a tone.
+            let others = loudness(&sound, (A + B) / 2.0);
+            println!("{parts:?}: {is_a:.1}, {is_b:.1}, others {others:.1}");
+            let limit = 1.0 + others * 2.0;
             assert_eq!((is_a > 8.0, is_b > 8.0), (has_a, has_b), "{parts:?}");
-            assert!((has_a || is_a < 1.0) && (has_b || is_b < 1.0), "{parts:?}");
+            assert!(
+                (has_a || is_a < limit) && (has_b || is_b < limit),
+                "{parts:?}"
+            );
         }
     }
 
