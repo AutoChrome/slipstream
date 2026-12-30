@@ -4,11 +4,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{
-    self, Button, Frame, Key, Label, Margin, Panel, RichText, ScrollArea, Slider, TextEdit, Ui,
+    self, Button, Frame, Key, Label, Margin, Panel, PointerButton, RichText, ScrollArea, Slider,
+    TextEdit, Ui,
 };
 use slipstream_audio::AudioSource;
 use slipstream_core::config::{AppMode, Apps, Codec, Config, MAX_BUFFER_SECS, Resolution};
-use slipstream_core::hotkey::Hotkey;
+use slipstream_core::hotkey::{Hotkey, TalkKey};
 use slipstream_shell::pick_folder;
 use slipstream_update::Version;
 
@@ -44,6 +45,7 @@ pub struct SettingsPage {
     /// The shortcut waiting for keys, and why the last attempt was refused.
     listening: Option<Shortcut>,
     key_error: Option<String>,
+    is_choosing_talk_key: bool,
     picked_folder: Option<Receiver<Option<PathBuf>>>,
     app_tiles: AppTiles,
     /// For choosing whose sound to record.
@@ -63,6 +65,7 @@ impl SettingsPage {
             draft_error: None,
             listening: None,
             key_error: None,
+            is_choosing_talk_key: false,
             picked_folder: None,
             app_tiles: AppTiles::default(),
             sound_tiles: AppTiles::default(),
@@ -258,6 +261,12 @@ impl SettingsPage {
                     let chosen = &mut self.draft.audio.microphone_device;
                     self.sound_devices.menu(ui, AudioSource::Microphone, chosen);
                 });
+                row(ui, "Background noise", |ui| {
+                    let clean = &mut self.draft.audio.microphone_clean_up;
+                    ui.checkbox(clean, "Remove it from your voice")
+                        .on_hover_text("Takes out fans, keys and hum. This happens on your computer, and cannot be undone in clips you have saved.");
+                });
+                row(ui, "Push to talk", |ui| self.push_to_talk(ui, controller));
             }
             row(ui, "Voice chat", |ui| {
                 let voice_app = &mut self.draft.audio.voice_app;
@@ -359,6 +368,39 @@ impl SettingsPage {
         ui.add_space(20.0);
     }
 
+    fn push_to_talk(&mut self, ui: &mut Ui, controller: &Controller) {
+        let key = &mut self.draft.audio.push_to_talk;
+        let mut is_on = key.is_some();
+        let hint = "The key goes on working in your game";
+        let text = "Only record while you hold";
+        if ui.checkbox(&mut is_on, text).on_hover_text(hint).changed() {
+            *key = is_on.then(TalkKey::default);
+            self.is_choosing_talk_key &= is_on;
+        }
+        let Some(key) = key else { return };
+        let text = if self.is_choosing_talk_key {
+            "Press a key or mouse button, or Esc".into()
+        } else {
+            key.to_string()
+        };
+        let button = Button::selectable(self.is_choosing_talk_key, text).frame_when_inactive(true);
+        let was_choosing = self.is_choosing_talk_key;
+        if ui.add(button).on_hover_text("Click to change it").clicked() {
+            self.stop_listening(controller);
+            self.is_choosing_talk_key = !was_choosing;
+        } else if was_choosing {
+            match pressed_talk_key(ui) {
+                None => {}
+                Some(Err(reason)) => self.key_error = Some(reason),
+                Some(Ok(chosen)) => {
+                    *key = chosen.unwrap_or(*key);
+                    self.key_error = None;
+                    self.is_choosing_talk_key = false;
+                }
+            }
+        }
+    }
+
     fn old_clips(&mut self, ui: &mut Ui, controller: &Controller) {
         let folder = controller.folder(&self.draft);
         let days = &mut self.draft.output.tidy_after_days;
@@ -445,6 +487,7 @@ impl SettingsPage {
                 self.stop_listening(controller);
             } else {
                 self.key_error = None;
+                self.is_choosing_talk_key = false;
                 self.listening = Some(shortcut);
                 controller.suspend_hotkeys(true);
             }
@@ -496,6 +539,7 @@ impl SettingsPage {
     }
 
     pub fn stop_listening(&mut self, controller: &Controller) {
+        self.is_choosing_talk_key = false;
         if self.listening.take().is_some() {
             self.key_error = None;
             controller.suspend_hotkeys(false);
@@ -608,6 +652,51 @@ fn hotkey_from(key: Key, modifiers: egui::Modifiers) -> Result<Hotkey, String> {
     }
     text += key.name();
     text.parse().map_err(|e| format!("{text}: {e}"))
+}
+
+/// The key or mouse button that was just pressed. `Ok(None)` is Esc, which
+/// changes nothing.
+fn pressed_talk_key(ui: &Ui) -> Option<Result<Option<TalkKey>, String>> {
+    let name = ui.input(|i| {
+        let held = [
+            (i.modifiers.ctrl, "Ctrl"),
+            (i.modifiers.alt, "Alt"),
+            (i.modifiers.shift, "Shift"),
+        ];
+        let pressed = i.events.iter().find_map(|e| match e {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } => Some(match key {
+                Key::CapsLock => "Caps Lock",
+                key => key.name(),
+            }),
+            egui::Event::PointerButton {
+                button,
+                pressed: true,
+                ..
+            } => match button {
+                PointerButton::Middle => Some("Middle mouse button"),
+                PointerButton::Extra1 => Some("Mouse button 4"),
+                PointerButton::Extra2 => Some("Mouse button 5"),
+                _ => None,
+            },
+            _ => None,
+        });
+        pressed.or_else(|| {
+            held.iter()
+                .find(|(is_held, _)| *is_held)
+                .map(|(_, name)| *name)
+        })
+    })?;
+    if name == Key::Escape.name() {
+        return Some(Ok(None));
+    }
+    let unusable = |_| {
+        format!(
+            "{name} cannot be used. Choose a letter, a digit, F1 to F24, Ctrl, Alt, Shift, Caps Lock, Space or an extra mouse button."
+        )
+    };
+    Some(name.parse().map(Some).map_err(unusable))
 }
 
 /// Asks on a separate thread, so the window keeps working meanwhile.

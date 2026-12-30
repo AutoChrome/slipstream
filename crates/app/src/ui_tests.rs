@@ -752,6 +752,29 @@ fn sound_devices_can_be_chosen() {
     assert_eq!(saved.audio.system_device.as_ref(), speakers.first());
     assert_eq!(saved.audio.microphone_device, None);
 
+    // Without noise, and only while a key is held.
+    assert!(!saved.audio.microphone_clean_up && saved.audio.push_to_talk.is_none());
+    click(&mut harness, "Remove it from your voice");
+    click(&mut harness, "Only record while you hold");
+    let talk_key = |h: &Harness<'_>| h.query_by_label("Mouse button 4").is_some();
+    assert!(talk_key(&harness));
+    click(&mut harness, "Mouse button 4");
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert!(talk_key(&harness));
+    click(&mut harness, "Mouse button 4");
+    harness.key_press(Key::Home);
+    harness.run_steps(2);
+    harness.get_by_label_contains("Home cannot be used");
+    harness.key_press(Key::V);
+    harness.run_steps(2);
+    settle(&mut harness, 300);
+    picture(&mut harness, "microphone.png");
+    click(&mut harness, "Apply changes");
+    let audio = Config::load(&setup.config).unwrap().audio;
+    assert!(audio.microphone_clean_up);
+    assert_eq!(audio.push_to_talk.unwrap().to_string(), "V");
+
     // Calls on their own track, and only the sound of one app.
     let option = |harness: &mut Harness<'_>, name: &str| {
         harness.get_by_label(name).scroll_to_me();

@@ -14,10 +14,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use slipstream_audio::{
-    AAC_CONFIG, AudioEvent, AudioRecorder, AudioSource, CHANNELS, Listen, SAMPLE_RATE,
+    AAC_CONFIG, AudioEvent, AudioRecorder, AudioSource, CHANNELS, Listen, Polish, SAMPLE_RATE,
 };
 use slipstream_buffer::{GopRing, Limits, Snapshot, Stored};
 use slipstream_capture::{AppNames, AppProcesses, CaptureError, Target, WindowId};
+use slipstream_core::hotkey::TalkKey;
 use slipstream_core::output::write_new_file;
 use slipstream_core::{Packet, Ticks, TrackId, config};
 use slipstream_mp4::{
@@ -332,6 +333,7 @@ struct Job {
 struct Sound {
     source: AudioSource,
     from: Origin,
+    polish: Polish,
     kbps: u32,
 }
 
@@ -357,6 +359,10 @@ impl Sound {
             None => Origin::Device(settings.system_device.clone()),
         };
         let microphone = Origin::Device(settings.microphone_device.clone());
+        let polish = Polish {
+            removes_noise: settings.microphone_clean_up,
+            push_to_talk: settings.push_to_talk.map(TalkKey::virtual_key),
+        };
         let calls = voice.map(|voice| Origin::Only {
             apps: vec![voice],
             except: None,
@@ -374,6 +380,10 @@ impl Sound {
             Some(Self {
                 source,
                 from: from?,
+                polish: match source {
+                    AudioSource::Microphone => polish,
+                    _ => Polish::default(),
+                },
                 kbps: settings.bitrate_kbps,
             })
         })
@@ -706,7 +716,7 @@ impl Worker {
             let messages = self.messages.clone();
             let source = sound.source;
             let started = sound.listen().map_err(Into::into).and_then(|listen| {
-                AudioRecorder::start(source, listen, sound.kbps, move |event| {
+                AudioRecorder::start(source, listen, sound.polish, sound.kbps, move |event| {
                     // Never waits. If the channel is full, something is badly
                     // wrong, and a lost packet is heard only as a brief gap.
                     let _ = messages.try_send(Message::Audio(source, event));

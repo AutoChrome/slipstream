@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use slipstream_core::config::AudioDevice;
 use slipstream_core::{Packet, Ticks};
-use slipstream_win::{MediaRuntime, now};
+use slipstream_win::{MediaRuntime, is_key_down, now};
 
+use crate::polish::{Cleaner, Gate};
 use crate::wasapi::{MAX_PARTS, Part, Stream};
 use crate::{AacEncoder, AudioError, AudioSource, Timeline};
 
@@ -40,6 +41,14 @@ pub enum Listen {
     Except(Processes),
 }
 
+/// What is done to the sound before it is stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Polish {
+    pub removes_noise: bool,
+    /// Silent unless this key is held, given by its Windows code.
+    pub push_to_talk: Option<u16>,
+}
+
 /// Records one source on its own thread until dropped.
 ///
 /// The packets never have gaps: silence stands in while nothing plays or the
@@ -54,6 +63,7 @@ impl AudioRecorder {
     pub fn start(
         source: AudioSource,
         listen: Listen,
+        polish: Polish,
         kbps: u32,
         mut sink: impl FnMut(AudioEvent) + Send + 'static,
     ) -> Result<Self, AudioError> {
@@ -67,7 +77,7 @@ impl AudioRecorder {
         let thread = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                if let Err(e) = record(source, listen, kbps, &stop, &mut sink) {
+                if let Err(e) = record(source, listen, polish, kbps, &stop, &mut sink) {
                     let reason = AudioError::Encoder(e).to_string();
                     sink(AudioEvent::Problem(Some(reason)));
                 }
@@ -129,6 +139,7 @@ impl Listen {
 fn record(
     source: AudioSource,
     mut listen: Listen,
+    polish: Polish,
     kbps: u32,
     stop: &AtomicBool,
     sink: &mut impl FnMut(AudioEvent),
@@ -143,6 +154,8 @@ fn record(
     let mut voices: Vec<Voice> = vec![];
     let mut problem = None;
     let mut next_check = start;
+    let mut cleaner = polish.removes_noise.then(Cleaner::new);
+    let mut gate = polish.push_to_talk.map(|key| (key, Gate::new(start)));
 
     while !stop.load(Ordering::Acquire) {
         if now() >= next_check {
@@ -197,6 +210,14 @@ fn record(
             mix(&mut voices, &mut mixed, &mut sound);
         }
 
+        if let Some(cleaner) = &mut cleaner {
+            cleaner.run(&mut sound);
+        }
+        if let Some((key, gate)) = &mut gate {
+            let time = now();
+            gate.note(time, is_key_down(*key));
+            gate.run(time, &mut sound);
+        }
         encoder.push(&sound, |pts, duration, data| {
             sink(AudioEvent::Packet(Packet {
                 track: source.track(),
@@ -260,10 +281,15 @@ mod tests {
     /// What happens within a second and a half. Nothing is kept.
     fn listen(source: AudioSource, device: AudioDevice) -> (usize, Vec<Option<String>>) {
         let (sender, events) = channel();
-        let recorder =
-            AudioRecorder::start(source, Listen::Device(Some(device)), 96, move |event| {
+        let recorder = AudioRecorder::start(
+            source,
+            Listen::Device(Some(device)),
+            Polish::default(),
+            96,
+            move |event| {
                 let _ = sender.send(event);
-            });
+            },
+        );
         std::thread::sleep(Duration::from_millis(1_500));
         drop(recorder.unwrap());
         let (mut packets, mut problems) = (0, vec![]);

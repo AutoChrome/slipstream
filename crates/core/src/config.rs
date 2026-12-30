@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::app_name;
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, TalkKey};
 use crate::output;
 
 pub const MIN_BUFFER_SECS: u32 = 15;
@@ -98,6 +98,12 @@ pub struct Audio {
     pub microphone: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub microphone_device: Option<AudioDevice>,
+    /// Remove background noise from the microphone.
+    #[serde(skip_serializing_if = "is_false")]
+    pub microphone_clean_up: bool,
+    /// Record the microphone only while this key is held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_to_talk: Option<TalkKey>,
     /// Per track.
     pub bitrate_kbps: u32,
 }
@@ -250,6 +256,8 @@ impl Default for Audio {
             voice_app: None,
             microphone: true,
             microphone_device: None,
+            microphone_clean_up: false,
+            push_to_talk: None,
             bitrate_kbps: 160,
         }
     }

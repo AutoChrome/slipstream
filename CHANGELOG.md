@@ -9,6 +9,8 @@
 - Trim a clip on the Clips page by dragging its start and end. It takes a moment and loses no quality
 - Star the clips you want to keep. The Clips page shows how much space the rest use
 - Old clips can move to the Recycle Bin by themselves. This is off until you choose it in Settings
+- Remove background noise from your microphone, such as fans, hum and typing
+- Push to talk: record your microphone only while you hold a key or mouse button
 - Fixed: a clip could not be renamed or deleted for a few seconds after it was shown
 - Fixed: text copied from other programs, such as a Discord webhook URL, could not be
   pasted, and links copied in Slipstream could not be pasted elsewhere

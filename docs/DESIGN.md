@@ -74,6 +74,12 @@ cannot accumulate.
 - Voice chat has a third track. System sound then is everything except that app.
   Windows can leave out only one process with its children, so only one app can
   be chosen. Without it, Slipstream leaves out itself, to keep listening the same way.
+- `audio::polish` cleans the microphone if wanted, before it is encoded, so it cannot
+  be undone. A small network inside the program (`nnnoiseless`) does it, at about 2 %
+  of one core. It takes hiss for a voice until somebody has spoken.
+- Push to talk asks Windows only whether that one key is held, and never listens to
+  the keyboard. The key goes on working in the game. Sound is held back 100 ms, so
+  that the start of a word is kept, and the microphone stays open 250 ms longer.
 - A Bluetooth headset switches to call quality while its microphone is in use.
   That is a limit of Bluetooth. Turning the microphone off avoids it.
 
@@ -230,6 +236,17 @@ signs, tags, pushes and publishes. With `--dry-run` it publishes nothing.
 The name of the program in front, from its file's description, is noted at every
 keyframe. The most frequent one goes into a `uuid` box at the end of the file, which
 players skip. Window titles are never used, as they can be private.
+
+Bookmarks and the star are kept in boxes of the same kind. Setting a star adds 25
+bytes once, and from then on changes a single one. The file keeps its date.
+
+Trimming (`mp4::Cuttable`) copies the packets, so nothing is encoded again. The start
+can therefore only be at a keyframe, about once a second.
+
+Tidying is off by default. `app::tidy` moves clips to the Recycle Bin only if they are
+old, made by Slipstream, still have the name they were given, have no star and are in
+no project. Exports stay. If a project cannot be read, nothing is moved, and neither is
+a file that Windows would delete for good.
 
 ## Which applications to record
 

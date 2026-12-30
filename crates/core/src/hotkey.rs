@@ -126,9 +126,99 @@ impl From<Hotkey> for String {
     }
 }
 
+/// A single key or mouse button that is held while talking. Unlike a [`Hotkey`]
+/// it goes on working in other programs, so any key will do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TalkKey(u16);
+
+/// The usual two mouse buttons are left out, as they are always in use.
+const TALK_KEYS: [(&str, u16); 8] = [
+    ("Middle mouse button", 0x04),
+    ("Mouse button 4", 0x05),
+    ("Mouse button 5", 0x06),
+    ("Shift", 0x10),
+    ("Ctrl", 0x11),
+    ("Alt", 0x12),
+    ("Caps Lock", 0x14),
+    ("Space", 0x20),
+];
+
+impl TalkKey {
+    /// The Windows virtual-key code.
+    pub fn virtual_key(self) -> u16 {
+        self.0
+    }
+}
+
+impl Default for TalkKey {
+    fn default() -> Self {
+        Self(0x05)
+    }
+}
+
+impl FromStr for TalkKey {
+    type Err = HotkeyError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        let named = TALK_KEYS
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(s));
+        if let Some((_, code)) = named {
+            return Ok(Self(*code));
+        }
+        match parse_key(&s.to_ascii_uppercase()) {
+            Some(Key::Char(c)) => Ok(Self(c.into())),
+            Some(Key::Function(n)) => Ok(Self(0x70 + u16::from(n) - 1)),
+            None => Err(HotkeyError::UnknownKey(s.chars().take(16).collect())),
+        }
+    }
+}
+
+impl fmt::Display for TalkKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some((name, _)) = TALK_KEYS.iter().find(|(_, code)| *code == self.0) {
+            return f.write_str(name);
+        }
+        match u8::try_from(self.0) {
+            Ok(n @ 0x70..=0x87) => write!(f, "F{}", n - 0x70 + 1),
+            Ok(c) => write!(f, "{}", char::from(c)),
+            Err(_) => Err(fmt::Error),
+        }
+    }
+}
+
+impl TryFrom<String> for TalkKey {
+    type Error = HotkeyError;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<TalkKey> for String {
+    fn from(key: TalkKey) -> Self {
+        key.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn talk_keys_keep_their_names() {
+        let named = TALK_KEYS.iter().map(|(name, _)| (*name).to_owned());
+        let names = named.chain(["V", "7", "F1", "F24"].map(String::from));
+        for name in names {
+            assert_eq!(name.parse::<TalkKey>().unwrap().to_string(), name);
+        }
+        assert_eq!("v".parse::<TalkKey>().unwrap().virtual_key(), 0x56);
+        assert_eq!("F24".parse::<TalkKey>().unwrap().virtual_key(), 0x87);
+        for wrong in ["", "Ctrl+V", "F25", "Left mouse button", "é"] {
+            assert!(wrong.parse::<TalkKey>().is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn parses_and_displays() {
