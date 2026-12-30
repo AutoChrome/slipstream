@@ -1120,3 +1120,34 @@ fn recording_follows_the_chosen_apps() {
     drop(harness);
     controller.stop();
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn text_is_added_and_typed() {
+    let setup = Setup::new();
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 900.0));
+    click(&mut harness, "Editor");
+    click(&mut harness, "New project");
+    settle(&mut harness, 300);
+    // With the key, which must not end up in the text.
+    harness.event(egui::Event::Text("t".into()));
+    harness.key_press(egui::Key::T);
+    harness.run_steps(4);
+    let field = || egui_kittest::kittest::By::new().role(Role::MultilineTextInput);
+    harness.get(field()).type_text("GG WP\nwhat a drop");
+    settle(&mut harness, 600);
+    harness.get_by_label("GG WP what a drop on the timeline");
+    picture(&mut harness, "text.png");
+    settle(&mut harness, 2_300);
+    let folder = setup.dir.path().join("projects");
+    let file = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+    let project = Project::load(&file.path()).unwrap();
+    let clip = project.clips().next().unwrap();
+    let text = clip.text.as_ref().unwrap();
+    assert_eq!(text.content, "GG WP\nwhat a drop");
+    // Above the footage, which there is none of yet.
+    assert_eq!(project.layer_of(clip.id), Some(1));
+    drop(harness);
+    setup.controller.stop();
+}

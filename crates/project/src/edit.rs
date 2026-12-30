@@ -3,7 +3,7 @@
 
 use slipstream_core::Ticks;
 
-use crate::{Clip, ClipId, Layer, Look, MAX_LAYERS, Media, Project, SHORTEST, SPEEDS, Sound};
+use crate::{Clip, ClipId, Layer, Look, MAX_LAYERS, Media, Project, SHORTEST, SPEEDS, Sound, Text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -25,11 +25,22 @@ impl Project {
             track: None,
             look: Look::default(),
             key: None,
+            text: None,
             fade_in: Ticks::ZERO,
             fade_out: Ticks::ZERO,
             media,
         };
         self.place(clip, layer);
+        id
+    }
+
+    /// Places text for a few seconds, like [`Self::add`].
+    pub fn add_text(&mut self, text: Text, layer: usize, start: Ticks) -> ClipId {
+        let media = Media::of_text(self.width, self.height);
+        let id = self.add(media, layer, start);
+        if let Some(clip) = self.clip_mut(id) {
+            clip.text = Some(text);
+        }
         id
     }
 

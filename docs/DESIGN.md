@@ -275,7 +275,8 @@ with a battery.
 
 Stage 2, the editor, is done: layers, cuts, trimming, speed, sound levels, fades,
 colours, green screen and export. Also audio tracks, images, and libraries of sounds and memes.
-It has no text or reverse play.
+Text is drawn by Direct2D on an image as large as the frame, once per
+change, and then handled like any other image. It has no reverse play.
 
 ## Commands
 

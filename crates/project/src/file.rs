@@ -7,7 +7,7 @@ use std::path::{Component, Path, Prefix};
 use slipstream_core::Ticks;
 use slipstream_core::output::replace_file;
 
-use crate::{Clip, MAX_LAYERS, Project, SPEEDS, VOLUMES};
+use crate::{Clip, MAX_LAYERS, Media, Project, SPEEDS, Text, VOLUMES};
 
 const MAX_BYTES: u64 = 16 << 20;
 const MAX_CLIPS: usize = 10_000;
@@ -96,13 +96,34 @@ impl Project {
     }
 }
 
+fn is_text(text: &Text, media: &Media) -> bool {
+    let is_plain = |t: &str| t.chars().all(|c| c == '\n' || !c.is_control());
+    media.path.as_os_str().is_empty()
+        && media.picture.is_some()
+        && media.is_image()
+        && media.sounds.is_empty()
+        && text.content.chars().count() <= Text::MAX_CHARS
+        && text.font.len() <= 64
+        && is_plain(&text.content)
+        && is_plain(&text.font)
+        && Text::SIZES.contains(&text.size)
+        && (0.0..=1.0).contains(&text.outline)
+}
+
 fn check_clip(clip: &Clip) -> Result<(), ProjectError> {
     let is_within = |v: f32, low: f32, high: f32| (low..=high).contains(&v);
     let l = &clip.look;
     let c = &l.crop;
     let media = &clip.media;
     let problems = [
-        (!is_local(&media.path), "a source is not on a local drive"),
+        (
+            clip.text.is_none() && !is_local(&media.path),
+            "a source is not on a local drive",
+        ),
+        (
+            clip.text.as_ref().is_some_and(|t| !is_text(t, media)),
+            "a text is not valid",
+        ),
         (!(SPEEDS.contains(&clip.speed)), "a speed is out of range"),
         (
             clip.from < Ticks::ZERO || clip.from >= clip.to || clip.start < Ticks::ZERO,
@@ -177,7 +198,7 @@ pub fn is_local(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChromaKey, Media, Picture};
+    use crate::{ChromaKey, Picture};
 
     fn example() -> Project {
         let mut p = Project::new(1920, 1080, 60);
@@ -217,6 +238,11 @@ mod tests {
         let mut image = project.clip(id).unwrap().media.clone();
         image.shown_for = Some(Ticks::from_secs(2));
         project.add(image, 0, Ticks::ZERO);
+        let text = Text {
+            content: "Two \"lines\"\nof text 🎉".into(),
+            ..Text::default()
+        };
+        project.add_text(text, 3, Ticks::ZERO);
         project.save(&path).unwrap();
         assert_eq!(Project::load(&path).unwrap(), project);
     }
@@ -260,6 +286,18 @@ mod tests {
             assert!(text.contains(from), "{from} is not in {text}");
             std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
             assert!(Project::load(&path).is_err(), "{to} was accepted");
+        }
+        for change in [
+            |t: &mut Text| t.size = 9.0,
+            |t: &mut Text| t.outline = f32::NAN,
+            |t: &mut Text| t.content = "x".repeat(Text::MAX_CHARS + 1),
+            |t: &mut Text| t.font = "a\0b".into(),
+        ] {
+            let mut project = example();
+            let mut text = Text::default();
+            change(&mut text);
+            project.add_text(text, 1, Ticks::ZERO);
+            assert!(project.validate().is_err());
         }
     }
 }

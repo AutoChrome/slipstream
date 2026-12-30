@@ -1,8 +1,9 @@
 //! Everything that can be set for the selected clip, or for the project.
 
-use eframe::egui::{Button, Label, RichText, ScrollArea, Slider, Ui, emath::Numeric};
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::{Button, Label, RichText, ScrollArea, Slider, TextEdit, Ui, emath::Numeric};
 use slipstream_core::Ticks;
-use slipstream_project::{Clip, ClipId, Crop, Look, SPEEDS, VOLUMES};
+use slipstream_project::{Clip, ClipId, Crop, Look, SPEEDS, Text, VOLUMES};
 
 use super::Open;
 use crate::icons::{self, Icon};
@@ -11,6 +12,17 @@ use crate::widgets::{choice, name_column};
 const SPEED_STEPS: [f64; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
 /// Width of the names beside the sliders.
 const NAMES: f32 = 82.0;
+/// They come with Windows.
+const FONTS: [&str; 8] = [
+    "Impact",
+    "Arial",
+    "Arial Black",
+    "Bahnschrift",
+    "Comic Sans MS",
+    "Consolas",
+    "Georgia",
+    "Segoe UI",
+];
 const LONGEST_FADE: f64 = 5.0;
 const SIZES: [(u32, u32); 7] = [
     (3840, 2160),
@@ -97,6 +109,14 @@ impl Open {
 
     fn clip_settings(&mut self, ui: &mut Ui, clip: &Clip) {
         let id = clip.id;
+        if let Some(text) = &clip.text {
+            ui.label(RichText::new("Text").heading());
+            ui.add_space(4.0);
+            self.text_settings(ui, id, text);
+            self.fade_settings(ui, clip);
+            self.place_settings(ui, clip);
+            return;
+        }
         let name = clip.media.path.file_name().unwrap_or_default();
         ui.add(Label::new(RichText::new(name.to_string_lossy()).heading()).truncate());
 
@@ -164,6 +184,79 @@ impl Open {
             }
         }
 
+        self.fade_settings(ui, clip);
+        if clip.picture().is_some() {
+            self.key_settings(ui, clip);
+            self.look_settings(ui, clip);
+        }
+    }
+
+    fn text_settings(&mut self, ui: &mut Ui, id: ClipId, old: &Text) {
+        let mut text = old.clone();
+        let edit = TextEdit::multiline(&mut text.content)
+            .char_limit(Text::MAX_CHARS)
+            .desired_rows(3)
+            .desired_width(258.0);
+        let edit = ui.add(edit);
+        if std::mem::take(&mut self.is_text_new) {
+            edit.request_focus();
+            // All of it, so that typing replaces the example.
+            if let Some(mut state) = TextEdit::load_state(ui.ctx(), edit.id) {
+                let all =
+                    CCursorRange::two(CCursor::new(0), CCursor::new(text.content.chars().count()));
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), edit.id);
+            }
+        }
+        // Pasted text can hold others.
+        text.content.retain(|c| c == '\n' || !c.is_control());
+        ui.horizontal(|ui| {
+            name_column(ui, NAMES, Label::new("Font"));
+            let mut fonts: Vec<String> = FONTS.map(String::from).into();
+            if !fonts.contains(&text.font) {
+                fonts.push(text.font.clone());
+            }
+            ui.spacing_mut().combo_width = 104.0;
+            choice(ui, "Font", &mut text.font, &fonts, String::clone);
+        });
+        slide(ui, "Size", &mut text.size, Text::SIZES, 0.12, percent);
+        ui.horizontal(|ui| {
+            name_column(ui, NAMES, Label::new("Colour"));
+            ui.color_edit_button_srgb(&mut text.colour);
+            ui.checkbox(&mut text.is_bold, "Bold");
+        });
+        slide(ui, "Outline", &mut text.outline, 0.0..=1.0, 0.5, percent);
+        if text.outline > 0.0 {
+            ui.horizontal(|ui| {
+                name_column(ui, NAMES, Label::new(""));
+                ui.color_edit_button_srgb(&mut text.outline_colour);
+                ui.label("Outline colour");
+            });
+        }
+        if text != *old {
+            self.adjust("text", id, |c| c.text = Some(text));
+        }
+    }
+
+    /// Text has no other settings of a picture.
+    fn place_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let mut look = clip.look;
+        heading(ui, "Place");
+        slide(ui, "Across", &mut look.x, -1.0..=1.0, 0.0, percent);
+        slide(ui, "Down", &mut look.y, -1.0..=1.0, 0.0, percent);
+        slide(ui, "Opacity", &mut look.opacity, 0.0..=1.0, 1.0, percent);
+        ui.label(
+            RichText::new("You can also drag it in the preview.")
+                .small()
+                .weak(),
+        );
+        if look != clip.look {
+            self.adjust("look", clip.id, |c| c.look = look);
+        }
+    }
+
+    fn fade_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let id = clip.id;
         heading(ui, "Fades");
         let most = (clip.length().as_secs_f64() / 2.0).min(LONGEST_FADE);
         let (mut fade_in, mut fade_out) = (clip.fade_in.as_secs_f64(), clip.fade_out.as_secs_f64());
@@ -173,11 +266,6 @@ impl Open {
         }
         if slide(ui, "Fade out", &mut fade_out, 0.0..=most, 0.0, seconds) {
             self.adjust("fade out", id, |c| c.fade_out = ticks(fade_out));
-        }
-
-        if clip.picture().is_some() {
-            self.key_settings(ui, clip);
-            self.look_settings(ui, clip);
         }
     }
 
@@ -304,6 +392,7 @@ impl Open {
         for (key, does) in [
             ("Space", "Play or pause"),
             ("S", "Split at the marker"),
+            ("T", "Add text"),
             ("Del", "Delete the clip"),
             ("Shift+Del", "Delete and close the gap"),
             ("Ctrl+D", "Duplicate the clip"),

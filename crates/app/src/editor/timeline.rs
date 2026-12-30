@@ -300,10 +300,10 @@ impl View {
     ) {
         let id = ui.scope_id().with(clip.id);
         let visible = shape.intersect(lanes);
-        let name = clip.media.path.file_stem().unwrap_or_default();
+        let name = clip.name();
         let body = ui.interact(visible, id, Sense::click_and_drag());
         body.widget_info(|| {
-            let text = format!("{} on the timeline", name.to_string_lossy());
+            let text = format!("{name} on the timeline");
             WidgetInfo::labeled(Role::Button, true, text)
         });
         if body.clicked() || body.drag_started() {
@@ -479,7 +479,8 @@ impl View {
         painter.rect_filled(shape, 4.0, DEEP_BLUE);
         let title = Rect::from_min_size(shape.min, vec2(shape.width(), TITLE));
         painter.rect_filled(title, 4.0, CLIP_BLUE);
-        let is_missing = matches!(app.thumbnails.media(&clip.media.path), Some(Err(_)));
+        let is_missing =
+            clip.text.is_none() && matches!(app.thumbnails.media(&clip.media.path), Some(Err(_)));
 
         let has_sound = clip.used_sounds().next().is_some();
         let wave_height = match (has_sound, clip.picture()) {
@@ -490,6 +491,7 @@ impl View {
         let wave = Rect::from_min_max(pos2(shape.left(), shape.bottom() - wave_height), shape.max);
         if let Some(picture) = clip.picture()
             && !is_missing
+            && clip.text.is_none()
         {
             let strip = Rect::from_min_max(
                 pos2(shape.left(), title.bottom()),
@@ -523,8 +525,7 @@ impl View {
             painter.rect_filled(shape, 4.0, Color32::from_black_alpha(120));
         }
 
-        let name = clip.media.path.file_stem().unwrap_or_default();
-        let mut text = name.to_string_lossy().into_owned();
+        let mut text = clip.name();
         if let Some(track) = clip.track.and_then(|n| clip.media.sounds.get(n)) {
             text = format!("{track}, {text}");
         }

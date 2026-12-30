@@ -154,7 +154,8 @@ fn copy_plan(project: &Project) -> Option<(&slipstream_project::Clip, Index, Tic
 
 /// The application that the first piece of footage shows.
 fn app_of(project: &Project) -> Option<String> {
-    let mut footage = project.clips().filter(|c| c.picture().is_some());
+    let has_file = |c: &&slipstream_project::Clip| c.picture().is_some() && c.text.is_none();
+    let mut footage = project.clips().filter(has_file);
     footage.find_map(|c| read_facts(&mut File::open(&c.media.path).ok()?).ok()?.app)
 }
 

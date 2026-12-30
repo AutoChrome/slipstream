@@ -7,6 +7,7 @@ mod probe;
 mod reader;
 mod sound;
 mod speaker;
+mod text;
 mod video;
 
 pub use self::image::is_image;
@@ -14,6 +15,7 @@ pub use compositor::{Compositor, Sprite};
 pub use probe::probe;
 pub use sound::SoundReader;
 pub use speaker::Speaker;
+pub use text::text_frame;
 pub use video::{PictureReader, VideoFrame, VideoReader};
 
 /// All sound is handled as pairs of samples, left and right, at this rate.

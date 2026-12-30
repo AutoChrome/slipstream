@@ -18,7 +18,7 @@ use eframe::egui::{
 use slipstream_core::Ticks;
 use slipstream_core::output::{rename_file, sanitise_stem};
 use slipstream_editor::{Player, Size};
-use slipstream_project::{ClipId, History, Media, Project};
+use slipstream_project::{ClipId, History, Layer, Media, Project, Text};
 
 use crate::clips::{Library, paint_covering};
 use crate::format;
@@ -67,6 +67,8 @@ struct Open {
     /// What the player was given last, and for picking which clip's colour.
     given: Option<(Arc<Project>, Option<ClipId>)>,
     selected: Option<ClipId>,
+    /// So that its words can be typed straight away.
+    is_text_new: bool,
     /// Choosing the see-through colour of this clip in the preview.
     picking: Option<ClipId>,
     /// Files from outside the clips folder.
@@ -367,6 +369,15 @@ fn sticker_size(project: &Project, id: ClipId) -> Option<f32> {
     (!covers).then_some(0.4)
 }
 
+/// The first above the footage with nothing from `start` to `end`, or a new one.
+fn free_layer(project: &Project, start: Ticks, end: Ticks) -> usize {
+    let layers = project.layers.iter().enumerate();
+    let mut above = layers.filter(|(_, l)| !l.is_audio).skip(1);
+    let is_free = |l: &Layer| l.clips.iter().all(|c| c.end() <= start || c.start >= end);
+    let free = above.find(|(_, l)| is_free(l)).map(|(n, _)| n);
+    free.unwrap_or(project.layers.len())
+}
+
 impl Open {
     fn new(path: PathBuf, project: Project, shelves: PathBuf) -> Self {
         let name = path.file_stem().unwrap_or_default();
@@ -380,6 +391,7 @@ impl Open {
             player: None,
             given: None,
             selected: None,
+            is_text_new: false,
             picking: None,
             imported: vec![],
             adding: vec![],
@@ -655,6 +667,18 @@ impl Open {
         }
     }
 
+    /// On top of what is there, at the marker.
+    fn add_text(&mut self) {
+        let time = self.time();
+        self.history.edit(|project| {
+            let end = time + Media::of_text(project.width, project.height).natural_length();
+            let layer = free_layer(project, time, end);
+            self.selected = Some(project.add_text(Text::default(), layer, time));
+        });
+        self.is_text_new = true;
+        self.view.is_fitted = false;
+    }
+
     fn add(&mut self, media: Media, place: Option<(usize, Ticks)>) {
         let time = self.time();
         let mut added = None;
@@ -673,12 +697,7 @@ impl Open {
                     return (first, end.unwrap_or_default());
                 }
                 // Images go on top of what is there, at the current time.
-                let mut free = pictures.filter(|(_, l)| {
-                    let mut clips = l.clips.iter();
-                    clips.all(|c| c.end() <= time || c.start >= end)
-                });
-                let free = free.next().map(|(n, _)| n);
-                (free.unwrap_or(project.layers.len()), time)
+                (free_layer(project, time, end), time)
             });
             let id = project.add(media, layer, start);
             if let Some(size) = sticker_size(project, id) {
@@ -754,6 +773,11 @@ impl Open {
         if pressed(none, Key::S) {
             self.split();
         }
+        if pressed(none, Key::T) {
+            // The letter itself must not end up in the text.
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+            self.add_text();
+        }
         if pressed(none, Key::Space) {
             self.toggle_playing();
         }
@@ -814,6 +838,10 @@ impl Open {
                         }
                     });
                     ui.add_space(6.0);
+                    let text = Button::new("Add text");
+                    if ui.add(text).on_hover_text("At the marker (T)").clicked() {
+                        self.add_text();
+                    }
                     let layer = Button::new("Add layer");
                     if ui.add(layer).clicked() {
                         self.history.edit(|p| {

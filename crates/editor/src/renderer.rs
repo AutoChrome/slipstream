@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use slipstream_core::Ticks;
-use slipstream_media::{Compositor, PictureReader, Sprite};
-use slipstream_project::{Clip, ClipId, Project};
+use slipstream_media::{Compositor, PictureReader, Sprite, VideoFrame, text_frame};
+use slipstream_project::{Clip, ClipId, Project, Text};
 use slipstream_win::{BgraTexture, Device};
 
 use crate::loader::Loader;
@@ -30,6 +31,14 @@ pub struct Renderer {
     device: Device,
     compositor: Compositor,
     readers: Loader<Key, PictureReader>,
+    /// Drawn once for each size of the canvas.
+    texts: HashMap<ClipId, Written>,
+}
+
+struct Written {
+    text: Text,
+    size: (u32, u32),
+    frame: VideoFrame,
 }
 
 fn key(clip: &Clip) -> Key {
@@ -43,6 +52,7 @@ impl Renderer {
         Ok(Self {
             compositor: Compositor::new(&device, width, height)?,
             readers: Loader::new(),
+            texts: HashMap::new(),
             device,
         })
     }
@@ -67,6 +77,23 @@ impl Renderer {
             if clip.picture().is_none() {
                 continue;
             }
+            if let Some(text) = &clip.text {
+                let size = self.compositor.size();
+                let written = self.texts.get(&clip.id);
+                if written.is_none_or(|w| w.text != *text || w.size != size) {
+                    let frame = text_frame(text, size.0, size.1, &self.device)?;
+                    let text = text.clone();
+                    self.texts.insert(clip.id, Written { text, size, frame });
+                }
+                let frame = &self.texts[&clip.id].frame;
+                self.compositor.draw(&Sprite {
+                    frame,
+                    look: clip.look,
+                    key: None,
+                    opacity: clip.fade(time),
+                })?;
+                continue;
+            }
             let key = key(clip);
             let Some(reader) = self.readers.get(&key) else {
                 continue;
@@ -88,8 +115,11 @@ impl Renderer {
     }
 
     fn manage(&mut self, project: &Project, time: Ticks) {
-        let shown = || project.clips().filter(|c| c.picture().is_some());
         let is_near = |c: &Clip| c.start - AHEAD <= time && time < c.end() + BEHIND;
+        self.texts
+            .retain(|id, _| project.clip(*id).is_some_and(is_near));
+        let has_file = |c: &&Clip| c.picture().is_some() && c.text.is_none();
+        let shown = || project.clips().filter(has_file);
         for clip in shown().filter(|c| c.start - AHEAD <= time && time < c.end()) {
             let new = key(clip);
             // At a cut, the reader is already in the right place.

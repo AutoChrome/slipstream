@@ -86,10 +86,48 @@ pub struct Clip {
     pub look: Look,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<ChromaKey>,
+    /// Shown instead of a file, which it does not have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Text>,
     #[serde(with = "ticks", default)]
     pub fade_in: Ticks,
     #[serde(with = "ticks", default)]
     pub fade_out: Ticks,
+}
+
+/// Words written over the picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Text {
+    pub content: String,
+    /// Name of a font family of Windows.
+    pub font: String,
+    pub is_bold: bool,
+    /// Height of a line, as a part of the frame's height.
+    pub size: f32,
+    pub colour: [u8; 3],
+    /// Width, from 0 to 1.
+    pub outline: f32,
+    pub outline_colour: [u8; 3],
+}
+
+impl Text {
+    pub const MAX_CHARS: usize = 500;
+    pub const SIZES: std::ops::RangeInclusive<f32> = 0.02..=0.5;
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            content: "Your text".into(),
+            font: "Impact".into(),
+            is_bold: false,
+            size: 0.12,
+            colour: [255; 3],
+            outline: 0.5,
+            outline_colour: [0; 3],
+        }
+    }
 }
 
 /// A source file, and what was found in it when it was added.
@@ -207,6 +245,21 @@ impl Default for ChromaKey {
 }
 
 impl Media {
+    /// Stands in for a file, for text.
+    pub fn of_text(width: u32, height: u32) -> Self {
+        Self {
+            path: PathBuf::new(),
+            length: Ticks::from_secs(3600),
+            picture: Some(Picture {
+                width,
+                height,
+                fps: 30,
+            }),
+            sounds: vec![],
+            shown_for: Some(Ticks::from_secs(3)),
+        }
+    }
+
     pub fn is_image(&self) -> bool {
         self.shown_for.is_some()
     }
@@ -218,6 +271,21 @@ impl Media {
 }
 
 impl Clip {
+    /// What to call it: the file's name, or the text itself.
+    pub fn name(&self) -> String {
+        match &self.text {
+            Some(text) => text
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => {
+                let name = self.media.path.file_stem().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }
+        }
+    }
+
     /// The picture, unless only a sound track is used.
     pub fn picture(&self) -> Option<Picture> {
         self.media.picture.filter(|_| self.track.is_none())
