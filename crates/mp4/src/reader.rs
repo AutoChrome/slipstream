@@ -27,6 +27,13 @@ pub struct IndexedSample {
     pub keyframe: bool,
 }
 
+/// Where the data of a frame is in a file.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place {
+    pub offset: u64,
+    pub size: u32,
+}
+
 /// Reads the index of an MP4. Gives `None` for files that are valid but cannot
 /// simply be copied, such as those from other programs with reordered frames.
 pub fn read_index(file: &mut (impl Read + Seek)) -> Result<Option<Index>, Mp4Error> {
@@ -62,7 +69,7 @@ pub fn track_facts(file: &mut (impl Read + Seek)) -> Result<Vec<TrackFacts>, Mp4
         .collect())
 }
 
-fn shift(trak: &Trak, movie_rate: u32) -> Ticks {
+pub(crate) fn shift(trak: &Trak, movie_rate: u32) -> Ticks {
     let list = trak.edts.as_ref().and_then(|e| e.elst.as_ref());
     let time = |n: u64, rate: u32| match (i64::try_from(n), rate) {
         (Err(_), _) | (_, 0) => Ticks::ZERO,
@@ -79,7 +86,7 @@ fn shift(trak: &Trak, movie_rate: u32) -> Ticks {
 }
 
 /// Finds and reads the index. Also gives the length of the file.
-fn read_moov(file: &mut (impl Read + Seek)) -> Result<Option<(Moov, u64)>, Mp4Error> {
+pub(crate) fn read_moov(file: &mut (impl Read + Seek)) -> Result<Option<(Moov, u64)>, Mp4Error> {
     let length = file.seek(SeekFrom::End(0))?;
     let mut at = 0;
     while at + 8 <= length {
@@ -112,7 +119,7 @@ fn read_moov(file: &mut (impl Read + Seek)) -> Result<Option<(Moov, u64)>, Mp4Er
     Ok(None)
 }
 
-fn index_of(moov: &Moov, file_length: u64) -> Option<Index> {
+pub(crate) fn index_of(moov: &Moov, file_length: u64) -> Option<Index> {
     let mut videos = moov
         .trak
         .iter()
@@ -123,7 +130,15 @@ fn index_of(moov: &Moov, file_length: u64) -> Option<Index> {
         list.is_some_and(|l| l.entries.iter().any(|e| e.media_time != Some(0)))
     };
     let stbl = &trak.mdia.minf.stbl;
-    if videos.next().is_some() || edited(trak) || stbl.ctts.is_some() || moov.mvex.is_some() {
+    // Phones film sideways, and only say so here.
+    let m = &trak.tkhd.matrix;
+    let is_turned = (m.a, m.b, m.c, m.d) != (1 << 16, 0, 0, 1 << 16);
+    if videos.next().is_some()
+        || is_turned
+        || edited(trak)
+        || stbl.ctts.is_some()
+        || moov.mvex.is_some()
+    {
         return None;
     }
     let (config, visual) = match stbl.stsd.codecs.as_slice() {
@@ -131,7 +146,21 @@ fn index_of(moov: &Moov, file_length: u64) -> Option<Index> {
         [Codec::Hvc1(c)] => (VideoConfig::Hevc(c.hvcc.clone()), &c.visual),
         _ => return None,
     };
+    let samples = samples_of(trak, file_length)?;
+    samples
+        .first()
+        .is_some_and(|s| s.keyframe)
+        .then_some(Index {
+            config,
+            width: visual.width,
+            height: visual.height,
+            samples,
+        })
+}
 
+/// Where to find each frame of any track. `None` if the index makes no sense.
+pub(crate) fn samples_of(trak: &Trak, file_length: u64) -> Option<Vec<IndexedSample>> {
+    let stbl = &trak.mdia.minf.stbl;
     let offsets: Vec<u64> = match (&stbl.stco, &stbl.co64) {
         (Some(s), _) => s.entries.iter().map(|o| (*o).into()).collect(),
         (None, Some(c)) => c.entries.clone(),
@@ -175,10 +204,5 @@ fn index_of(moov: &Moov, file_length: u64) -> Option<Index> {
             time = next;
         }
     }
-    (sizes.next().is_none() && samples.first().is_some_and(|s| s.keyframe)).then_some(Index {
-        config,
-        width: visual.width,
-        height: visual.height,
-        samples,
-    })
+    sizes.next().is_none().then_some(samples)
 }

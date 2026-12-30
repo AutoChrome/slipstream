@@ -220,18 +220,22 @@ impl Cards {
         }
 
         // On the picture, where there is room.
-        let corner = Rect::from_min_size(
-            pos2(picture.right() - 38.0, picture.top() + 6.0),
-            Vec2::splat(32.0),
-        );
-        painter.rect_filled(corner, 5.0, SIGN_BLUE);
-        within(ui, corner, "share", |ui| {
-            style_for_blue(ui, |ui| {
-                if icons::button(ui, Icon::Share, "Share", 32.0).clicked() {
-                    app.go = Some(Go::Share(file.path.clone()));
-                }
+        for (n, icon, label) in [(0.0, Icon::Share, "Share"), (1.0, Icon::Trim, "Trim")] {
+            let left = picture.right() - 38.0 - n * 36.0;
+            let place = pos2(left, picture.top() + 6.0);
+            let corner = Rect::from_min_size(place, Vec2::splat(32.0));
+            painter.rect_filled(corner, 5.0, SIGN_BLUE);
+            within(ui, corner, label, |ui| {
+                style_for_blue(ui, |ui| {
+                    if icons::button(ui, icon, label, 32.0).clicked() {
+                        app.go = Some(match icon {
+                            Icon::Trim => Go::Trim(file.path.clone()),
+                            _ => Go::Share(file.path.clone()),
+                        });
+                    }
+                });
             });
-        });
+        }
 
         let text = Rect::from_min_max(
             pos2(rect.left(), picture.bottom() + 7.0),
@@ -261,6 +265,9 @@ impl Cards {
                 egui::Popup::menu(&more).show(|ui| {
                     if ui.button("Share").clicked() {
                         app.go = Some(Go::Share(file.path.clone()));
+                    }
+                    if ui.button("Trim").clicked() {
+                        app.go = Some(Go::Trim(file.path.clone()));
                     }
                     if ui.button("Show in folder").clicked() {
                         let _ = show_in_folder(&file.path);
@@ -341,7 +348,7 @@ impl Cards {
 }
 
 /// On a thread of its own, because it uses COM differently from the window.
-fn recycle(path: &Path) -> Result<(), String> {
+pub fn recycle(path: &Path) -> Result<(), String> {
     let path = path.to_owned();
     let done = std::thread::spawn(move || move_to_recycle_bin(&path)).join();
     match done {

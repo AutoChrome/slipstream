@@ -6,6 +6,7 @@
 - Keep voice chat, such as Discord, on a track of its own
 - Text in the editor, with a choice of font, colour and outline. Press T or "Add text"
 - Bookmarks: press Ctrl+Alt+F8 when something good happens. The moment is marked on the wave bar, and in clips and the editor
+- Trim a clip on the Clips page by dragging its start and end. It takes a moment and loses no quality
 - Fixed: text copied from other programs, such as a Discord webhook URL, could not be
   pasted, and links copied in Slipstream could not be pasted elsewhere
 

@@ -23,6 +23,7 @@ pub enum Icon {
     Undo,
     Redo,
     Split,
+    Trim,
     Delete,
     CloseGap,
     Duplicate,
@@ -132,6 +133,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
             line(&[(12.0, 3.0), (12.0, 21.0)]);
             line(&[(8.0, 6.5), (3.0, 6.5), (3.0, 17.5), (8.0, 17.5)]);
             line(&[(16.0, 6.5), (21.0, 6.5), (21.0, 17.5), (16.0, 17.5)]);
+        }
+        Icon::Trim => {
+            // Scissors.
+            painter.circle_stroke(at(6.5, 6.5), 3.0 * unit, stroke);
+            painter.circle_stroke(at(6.5, 17.5), 3.0 * unit, stroke);
+            line(&[(9.0, 8.2), (20.5, 17.0)]);
+            line(&[(9.0, 15.8), (20.5, 7.0)]);
         }
         Icon::Delete => {
             line(&[(4.0, 6.5), (20.0, 6.5)]);

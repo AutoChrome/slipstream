@@ -13,7 +13,7 @@ use slipstream_core::output::write_new_file;
 use slipstream_core::{Packet, Ticks, TrackId};
 use slipstream_mp4::nal::split_annex_b;
 use slipstream_mp4::{
-    AudioTrack, Clip, Mp4Error, Recording, Sample, VideoConfig, VideoTrack, write_clip,
+    AudioTrack, Clip, Cuttable, Mp4Error, Recording, Sample, VideoConfig, VideoTrack, write_clip,
 };
 
 fn run(program: &str, args: &[&str]) -> String {
@@ -233,6 +233,15 @@ fn check_codec(hevc: bool) {
     check_sync(&path, hevc, 4);
     check_sync(&recorded, hevc, 4);
     check_sync(&interrupted, hevc, 2);
+
+    // Cutting needs no encoder, whichever way the file was written.
+    let mut file = File::open(&recorded).unwrap();
+    let source = Cuttable::read(&mut file).unwrap().unwrap();
+    let ms = Ticks::from_millis;
+    let cut = write_new_file::<Mp4Error>(dir, "cut", "mp4", |f| {
+        source.write(&mut file, f, ms(1_400), ms(4_700))
+    });
+    check_sync(&cut.unwrap(), hevc, 3);
 }
 
 /// Writes the same footage bit by bit. Also gives the file as it would be left
@@ -284,7 +293,7 @@ fn record(dir: &Path, clip: &Clip<Stored>) -> (PathBuf, PathBuf) {
 
 /// Checks that the flashes and beeps come at the right times, `seconds` of them.
 fn check_sync(path: &Path, hevc: bool, seconds: usize) {
-    let is_whole = seconds == 4;
+    let is_whole = seconds > 2;
     let path = path.to_str().unwrap();
 
     let info = run(

@@ -171,9 +171,21 @@ impl Layout {
 ///
 /// `out` only ever receives forward sequential writes, in blocks of a whole
 /// chunk where possible.
-pub fn write_clip<D: AsRef<[u8]>, W: Write>(
+pub fn write_clip<D: AsRef<[u8]>, W: Write>(out: &mut W, clip: Clip<D>) -> Result<(), Mp4Error> {
+    let size = |data: &D| data.as_ref().len();
+    write_clip_from(out, clip, size, |data, block| {
+        block.extend_from_slice(data.as_ref());
+        Ok(())
+    })
+}
+
+/// The same, for data that is not in memory. `read` adds the data to a block,
+/// and must give as much as `size` said.
+pub(crate) fn write_clip_from<D, W: Write>(
     out: &mut W,
     mut clip: Clip<D>,
+    size: impl Fn(&D) -> usize,
+    mut read: impl FnMut(D, &mut Vec<u8>) -> std::io::Result<()>,
 ) -> Result<(), Mp4Error> {
     clip.audio.retain(|t| !t.samples.is_empty());
     let first = clip.video.samples.first().ok_or(Mp4Error::NoVideo)?;
@@ -183,7 +195,7 @@ pub fn write_clip<D: AsRef<[u8]>, W: Write>(
 
     let mut layouts = vec![layout(
         &clip.video.samples,
-        |d| d.as_ref().len(),
+        &size,
         clip.start,
         clip.end,
         VIDEO_TIMESCALE,
@@ -192,7 +204,7 @@ pub fn write_clip<D: AsRef<[u8]>, W: Write>(
         let last = track.samples.last().expect("empty tracks were removed");
         layouts.push(layout(
             &track.samples,
-            |d| d.as_ref().len(),
+            &size,
             clip.start,
             last.pts + last.duration,
             track.sample_rate,
@@ -247,7 +259,7 @@ pub fn write_clip<D: AsRef<[u8]>, W: Write>(
             .by_ref()
             .take(layouts[track].chunks[chunk].samples as usize)
         {
-            block.extend_from_slice(sample.data.as_ref());
+            read(sample.data, &mut block)?;
         }
         out.write_all(&block)?;
     }

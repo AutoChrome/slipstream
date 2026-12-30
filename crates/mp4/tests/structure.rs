@@ -5,7 +5,8 @@ use std::io::{self, Cursor, Write};
 use mp4_atom::{Atom, Buf, Decode, FourCC, Header, Moov, StszSamples, Trak};
 use slipstream_core::Ticks;
 use slipstream_mp4::{
-    AudioTrack, Clip, Mp4Error, Recording, Sample, VideoConfig, VideoTrack, read_index, write_clip,
+    AudioTrack, Clip, Cuttable, Mp4Error, Recording, Sample, VideoConfig, VideoTrack,
+    append_app_name, append_bookmarks, read_facts, read_index, track_facts, write_clip,
 };
 
 const H264_HEADER: &[u8] = &[
@@ -88,6 +89,58 @@ fn sample_ranges(trak: &Trak) -> Vec<(u64, u32)> {
     }
     assert!(sizes.next().is_none());
     out
+}
+
+#[test]
+fn a_part_keeps_its_frames_sound_and_marks() {
+    let ms = Ticks::from_millis;
+    let body = |tag: u8| move |n: i64| vec![tag, n as u8, (n >> 8) as u8, tag];
+    let clip = Clip {
+        start: Ticks::ZERO,
+        end: ms(10_000),
+        video: video(Ticks::ZERO, 600, body(1)),
+        audio: vec![
+            audio("System audio", ms(-30), 471, body(2)),
+            audio("Microphone", ms(4_500), 200, body(3)),
+        ],
+    };
+    let mut file = vec![];
+    write_clip(&mut file, clip).unwrap();
+    append_app_name(&mut file, "Game").unwrap();
+    append_bookmarks(&mut file, &[ms(1_000), ms(4_000), ms(9_000)]).unwrap();
+
+    let mut file = Cursor::new(file);
+    let source = Cuttable::read(&mut file).unwrap().unwrap();
+    assert_eq!(source.length(), ms(10_000));
+    assert_eq!(source.starts().nth(3), Some(ms(3_000)));
+    let mut part = vec![];
+    // From the keyframe before.
+    source
+        .write(&mut file, &mut part, ms(3_700), ms(6_250))
+        .unwrap();
+
+    let facts = read_facts(&mut Cursor::new(&part)).unwrap();
+    assert_eq!(facts.length, Some(ms(3_250)));
+    assert_eq!(facts.app.as_deref(), Some("Game"));
+    assert_eq!(facts.bookmarks, [ms(1_000)]);
+    let (moov, _, _) = parse(&part);
+    let first = |n: usize| {
+        let (at, size) = sample_ranges(&moov.trak[n])[0];
+        part[at as usize..][..size as usize].to_vec()
+    };
+    assert_eq!(sample_ranges(&moov.trak[0]).len(), 195);
+    assert_eq!(first(0), body(1)(180));
+    // The frame that covers 3 s began at 2.991 s, and needs the one before.
+    let frame = 3_030 * 48 / 1024;
+    assert_eq!(first(1), body(2)(frame - 1));
+    assert_eq!(first(2), body(3)(0));
+    // Both tracks are where they were.
+    let shifts = track_facts(&mut Cursor::new(&part)).unwrap();
+    let near = |a: Ticks, b: Ticks| (a - b).0.abs() < 1_000;
+    let heard = Ticks::from_units((frame - 1) * 1024, 48_000) - ms(3_030);
+    assert!(near(shifts[1].shift, Ticks::ZERO - heard), "{shifts:?}");
+    assert!(near(shifts[2].shift, ms(-1_500)), "{shifts:?}");
+    assert_eq!(shifts[2].name, "Microphone");
 }
 
 #[test]

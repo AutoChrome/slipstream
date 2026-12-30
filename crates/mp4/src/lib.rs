@@ -10,6 +10,7 @@
 
 mod app_name;
 mod bookmarks;
+mod cut;
 mod facts;
 pub mod nal;
 mod reader;
@@ -18,6 +19,7 @@ mod writer;
 
 pub use app_name::append_app_name;
 pub use bookmarks::{MAX_BOOKMARKS, append_bookmarks};
+pub use cut::Cuttable;
 pub use facts::{Facts, read_facts};
 pub use nal::VideoConfig;
 pub use reader::{Index, IndexedSample, TrackFacts, read_index, track_facts};

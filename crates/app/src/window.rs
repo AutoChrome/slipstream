@@ -22,6 +22,7 @@ use crate::share::ShareDialog;
 use crate::socials::SocialsPage;
 use crate::textures::Textures;
 use crate::theme::{DEEP_BLUE, INK, PALE_BLUE, RED, SIGN_BLUE, WHITE, YELLOW, bold, regular};
+use crate::trim::TrimDialog;
 use crate::widgets::{on_blue, sign_line, wide_button};
 use crate::{format, theme};
 
@@ -49,6 +50,7 @@ pub enum Go {
     /// Open a clip in the editor.
     Edit(PathBuf),
     Share(PathBuf),
+    Trim(PathBuf),
 }
 
 /// What every page needs.
@@ -105,6 +107,7 @@ pub(crate) struct Window<'a> {
     pub(crate) editor: EditorPage,
     socials: SocialsPage,
     settings: SettingsPage,
+    trim: Option<TrimDialog>,
     share: Option<ShareDialog>,
     /// Closed while its upload goes on.
     hidden_share: Option<ShareDialog>,
@@ -136,6 +139,7 @@ impl<'a> Window<'a> {
             editor: EditorPage::new(controller.projects_folder(), controller.library_folder()),
             socials: SocialsPage::default(),
             settings: SettingsPage::new(config),
+            trim: None,
             share: None,
             hidden_share: None,
         })
@@ -210,6 +214,13 @@ impl Window<'_> {
                     Page::Settings => self.settings.show(ui, app.controller),
                 });
                 cards.questions(ui, app, library);
+                if let Some(mut trim) = self.trim.take() {
+                    if trim.show(ui, app) {
+                        self.trim = Some(trim);
+                    } else {
+                        library.read_again();
+                    }
+                }
                 if let Some(mut share) = self.share.take() {
                     if share.show(ui, app) {
                         self.share = Some(share);
@@ -224,6 +235,7 @@ impl Window<'_> {
                 self.open(Page::Editor);
                 self.editor.edit_clip(path);
             }
+            Some(Go::Trim(path)) => self.trim = Some(TrimDialog::new(ui.ctx(), path)),
             Some(Go::Share(path)) => {
                 let is_same = self.hidden_share.as_ref().is_some_and(|s| s.is_for(&path));
                 self.share = match self.hidden_share.take().filter(|_| is_same) {

@@ -1008,6 +1008,79 @@ fn recording_can_wait_for_the_charger() {
 }
 
 #[test]
+#[ignore = "needs a GPU and ffmpeg"]
+fn a_clip_is_trimmed() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    controller.toggle_pause();
+    let path = setup.clips().join("Fight.mp4");
+    let source = "-f lavfi -i testsrc2=s=640x360:r=30:d=20 -f lavfi -i sine=d=20 -pix_fmt yuv420p -c:v libx264 -bf 0 -g 30 -c:a aac";
+    ffmpeg(source, &path);
+    let mut file = std::fs::File::options().append(true).open(&path).unwrap();
+    slipstream_mp4::append_app_name(&mut file, "RuneLite").unwrap();
+    slipstream_mp4::append_bookmarks(&mut file, &[Ticks::from_secs(12)]).unwrap();
+    drop(file);
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 860.0));
+    click(&mut harness, "Clips");
+    wait_for(&mut harness, "the card", |h| {
+        h.query_by_label("Trim").is_some()
+    });
+    click(&mut harness, "Trim");
+    wait_for(&mut harness, "the clip", |h| {
+        h.query_by_label("Start").is_some()
+    });
+    let place = |h: &Harness<'_>, name: &str| h.get_by_label(name).rect().center();
+    let (left, right) = (place(&harness, "Start"), place(&harness, "End"));
+    let at = |seconds: f32| {
+        let (from, to) = (left.x + 6.0, right.x - 6.0);
+        egui::pos2(from + (to - from) * seconds / 20.0, left.y)
+    };
+    drag(&mut harness, left, at(10.2) - vec2(6.0, 0.0));
+    drag(&mut harness, right, at(15.0) + vec2(6.0, 0.0));
+    harness.key_press(Key::ArrowLeft);
+    harness.run_steps(2);
+    settle(&mut harness, 1_000);
+    picture(&mut harness, "trim.png");
+    click(&mut harness, "Save as new clip");
+    wait_for(&mut harness, "the new clip", |_| {
+        clips::list(&setup.clips()).len() == 2
+    });
+    let read = |name: &str| {
+        let mut file = std::fs::File::open(setup.clips().join(name)).unwrap();
+        slipstream_mp4::read_facts(&mut file).unwrap()
+    };
+    let facts = read("Fight trimmed.mp4");
+    let length = facts.length.unwrap().as_secs_f64();
+    assert!((length - 4.97).abs() < 0.05, "{length}");
+    assert_eq!(facts.app.as_deref(), Some("RuneLite"));
+    assert_eq!(facts.bookmarks, [Ticks::from_secs(2)]);
+    wait_for(&mut harness, "the end", |h| {
+        h.query_by_label("End").is_none()
+    });
+    // The original is as it was.
+    assert_eq!(read("Fight.mp4").length, Some(Ticks::from_secs(20)));
+
+    // Replacing it. What cannot be deleted stays, and so does the new one.
+    let source = std::fs::File::open(&path).unwrap();
+    let modified = source.metadata().unwrap().modified().unwrap();
+    let source = slipstream_mp4::Cuttable::read(&mut &source)
+        .unwrap()
+        .unwrap();
+    let (from, to) = (Ticks::from_secs(3), Ticks::from_secs(7));
+    let shorten = |remove| crate::trim::write(&source, &path, from, to, Some(remove));
+    let problem = shorten(|_| Err("it is in use".into())).unwrap_err();
+    assert!(problem.contains("Fight trimmed (2)"), "{problem}");
+    assert_eq!(read("Fight.mp4").length, Some(Ticks::from_secs(20)));
+    shorten(|p| std::fs::remove_file(p).map_err(|e| e.to_string())).unwrap();
+    assert_eq!(read("Fight.mp4").length, Some(Ticks::from_secs(4)));
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+    assert_eq!(clips::list(&setup.clips()).len(), 3);
+    drop(harness);
+    controller.stop();
+}
+
+#[test]
 #[ignore = "records the screen for a few seconds, and needs a GPU"]
 fn moments_are_bookmarked() {
     let setup = Setup::new();
