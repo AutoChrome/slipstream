@@ -15,8 +15,10 @@ use crate::{EditorError, Image, open_device};
 pub const WAVE_RATE: u32 = 50;
 /// Images kept, in bytes. Those not used for longest go first.
 const MOST_BYTES: usize = 96 << 20;
-/// Files and the graphics card are let go after this long without work.
+/// The graphics card is let go after this long without work.
 const IDLE: Duration = Duration::from_secs(4);
+/// Files much sooner, as nobody can rename, delete or star one that is open.
+const FILE_IDLE: Duration = Duration::from_millis(250);
 /// A failure can pass, such as when a game keeps the graphics card busy or a
 /// file is still being copied. The wait doubles every time.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -258,6 +260,7 @@ fn draw_frames(shared: &Shared) {
     }
     let _runtime = MediaRuntime::new();
     let mut artist: Option<Artist> = None;
+    let mut last_work = Instant::now();
     loop {
         let mut state = shared.lock();
         let work = loop {
@@ -271,13 +274,21 @@ fn draw_frames(shared: &Shared) {
             if let Some(key) = state.wanted.pop() {
                 break Work::Frame(key);
             }
-            state = if artist.is_some() {
-                let waited = shared.changed.wait_timeout(state, IDLE);
-                let (state, time) = waited.unwrap_or_else(PoisonError::into_inner);
-                if time.timed_out() {
-                    artist = None;
+            let idle = last_work.elapsed();
+            if idle >= IDLE {
+                artist = None;
+            }
+            state = if let Some(artist) = &mut artist {
+                if idle >= FILE_IDLE {
+                    artist.open = None;
                 }
-                state
+                let next = if artist.open.is_some() {
+                    FILE_IDLE
+                } else {
+                    IDLE
+                };
+                let waited = shared.changed.wait_timeout(state, next - idle);
+                waited.unwrap_or_else(PoisonError::into_inner).0
             } else {
                 let waited = shared.changed.wait(state);
                 waited.unwrap_or_else(PoisonError::into_inner)
@@ -309,6 +320,7 @@ fn draw_frames(shared: &Shared) {
                 shared.lock().keep(key, image);
             }
         }
+        last_work = Instant::now();
         (shared.new_answer)();
     }
 }

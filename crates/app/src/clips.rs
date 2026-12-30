@@ -13,7 +13,7 @@ use eframe::egui::{
 use slipstream_core::Ticks;
 use slipstream_core::output::rename_file;
 use slipstream_editor::Size;
-use slipstream_mp4::{Facts, read_facts};
+use slipstream_mp4::{Facts, read_facts, set_starred};
 use slipstream_shell::{local_time, move_to_recycle_bin, open_file, show_in_folder};
 
 use crate::controller::Controller;
@@ -37,8 +37,15 @@ pub struct SavedFile {
     pub modified: SystemTime,
 }
 
-/// The newest videos in the folder. A missing folder just means none yet.
+/// The newest videos in the folder.
 pub fn list(folder: &Path) -> Vec<SavedFile> {
+    let mut files = all(folder);
+    files.truncate(SHOWN);
+    files
+}
+
+/// Newest first. A missing folder just means none yet.
+pub fn all(folder: &Path) -> Vec<SavedFile> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return vec![];
     };
@@ -59,7 +66,6 @@ pub fn list(folder: &Path) -> Vec<SavedFile> {
         })
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.modified));
-    files.truncate(SHOWN);
     files
 }
 
@@ -71,6 +77,8 @@ pub struct Library {
     /// What is known about each file, as it was when last changed.
     facts: Arc<Mutex<AllFacts>>,
     is_reading: Arc<AtomicBool>,
+    /// Why a star could not be stored.
+    star_problem: Arc<Mutex<Option<String>>>,
 }
 
 type AllFacts = HashMap<PathBuf, (SystemTime, Facts)>;
@@ -123,9 +131,66 @@ impl Library {
         facts.unwrap_or_default()
     }
 
+    /// Shown at once, and stored in the background, as the file may be in use
+    /// for a moment.
+    pub fn star(&self, ctx: &egui::Context, file: &SavedFile, is_starred: bool) {
+        let known = self.facts.clone();
+        let set = |known: &Mutex<AllFacts>, path: &Path, on: bool| {
+            let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((_, facts)) = known.get_mut(path) {
+                facts.is_starred = on;
+            }
+        };
+        set(&known, &file.path, is_starred);
+        let (path, name) = (file.path.clone(), file.name.clone());
+        let (problem, ctx) = (self.star_problem.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut result = store_star(&path, is_starred);
+            for _ in 0..20 {
+                if result.is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                result = store_star(&path, is_starred);
+            }
+            let failed = match result {
+                // A look that began before the change may have ended after it.
+                Ok(facts) => {
+                    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+                    known.insert(path, facts);
+                    None
+                }
+                Err(e) => {
+                    set(&known, &path, !is_starred);
+                    Some(format!("The star of {name} could not be changed: {e}"))
+                }
+            };
+            *problem.lock().unwrap_or_else(PoisonError::into_inner) = failed;
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn star_problem(&self) -> Option<String> {
+        let problem = self.star_problem.lock();
+        problem.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     pub fn read_again(&mut self) {
         self.read = None;
     }
+}
+
+/// The file keeps its date, which is when the clip was made.
+fn store_star(path: &Path, is_starred: bool) -> std::io::Result<(SystemTime, Facts)> {
+    let mut file = std::fs::File::options().read(true).write(true).open(path)?;
+    let modified = file.metadata()?.modified()?;
+    // Setting it first keeps Windows from changing it on each write, so nobody
+    // ever sees another date.
+    file.set_modified(modified)?;
+    let result = set_starred(&mut file, is_starred);
+    file.set_modified(modified)?;
+    result?;
+    Ok((modified, read_facts(&mut file)?))
 }
 
 /// Something the user is asked about a clip.
@@ -151,18 +216,27 @@ impl Cards {
         (((ui.available_width() + GAP) / (CARD + GAP)) as usize).max(1)
     }
 
-    pub fn row(&mut self, ui: &mut Ui, app: &mut App<'_>, files: &[SavedFile]) {
+    pub fn row(&mut self, ui: &mut Ui, app: &mut App<'_>, library: &Library, files: &[SavedFile]) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             for file in files {
                 let size = vec2(CARD, Self::height());
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                within(ui, rect, &file.path, |ui| self.card(ui, app, file, rect));
+                within(ui, rect, &file.path, |ui| {
+                    self.card(ui, app, library, file, rect);
+                });
             }
         });
     }
 
-    fn card(&mut self, ui: &mut Ui, app: &mut App<'_>, file: &SavedFile, rect: Rect) {
+    fn card(
+        &mut self,
+        ui: &mut Ui,
+        app: &mut App<'_>,
+        library: &Library,
+        file: &SavedFile,
+        rect: Rect,
+    ) {
         let picture = Rect::from_min_size(rect.min, vec2(CARD, CARD * 9.0 / 16.0));
         let play = ui.interact(picture, ui.scope_id().with("play"), Sense::click());
         play.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Play {}", file.name)));
@@ -218,6 +292,22 @@ impl Cards {
         if play.clicked() {
             let _ = open_file(&file.path);
         }
+
+        let is_starred = library.facts(file).is_starred;
+        let corner = Rect::from_min_size(picture.min + Vec2::splat(6.0), Vec2::splat(32.0));
+        painter.rect_filled(corner, 5.0, SIGN_BLUE);
+        within(ui, corner, "star", |ui| {
+            style_for_blue(ui, |ui| {
+                let (icon, label) = if is_starred {
+                    (Icon::Starred, "Remove star")
+                } else {
+                    (Icon::Star, "Star")
+                };
+                if icons::button(ui, icon, label, 32.0).clicked() {
+                    library.star(ui.ctx(), file, !is_starred);
+                }
+            });
+        });
 
         // On the picture, where there is room.
         for (n, icon, label) in [(0.0, Icon::Share, "Share"), (1.0, Icon::Trim, "Trim")] {
@@ -493,6 +583,7 @@ pub struct ClipsPage {
     length: Length,
     date: Date,
     application: Application,
+    only_starred: bool,
 }
 
 impl ClipsPage {
@@ -507,10 +598,16 @@ impl ClipsPage {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Clips").font(bold(26.0)));
             let count = library.files.len();
-            let bytes = library.files.iter().map(|f| f.bytes).sum();
+            let bytes: u64 = library.files.iter().map(|f| f.bytes).sum();
             if count > 0 {
                 let files = if count == 1 { "clip" } else { "clips" };
-                let text = format!("{count} {files}, {}", format::size(bytes));
+                let mut text = format!("{count} {files}, {}", format::size(bytes));
+                let starred = library.files.iter().filter(|f| library.facts(f).is_starred);
+                let starred: u64 = starred.map(|f| f.bytes).sum();
+                if starred > 0 {
+                    let rest = format::size(bytes - starred);
+                    text = format!("{text}, of which {rest} without a star");
+                }
                 ui.label(RichText::new(text).weak());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -528,6 +625,9 @@ impl ClipsPage {
         }
         library.read_facts(ui.ctx());
         self.filters(ui, library);
+        if let Some(problem) = library.star_problem() {
+            ui.colored_label(ui.visuals().error_fg_color, problem);
+        }
         ui.add_space(6.0);
         let wanted = self.search.trim().to_lowercase();
         let t = local_time();
@@ -543,6 +643,7 @@ impl ClipsPage {
                     && self.length.has(facts.length)
                     && self.date.has(f.modified, today)
                     && self.application.has(facts.app.as_deref())
+                    && (facts.is_starred || !self.only_starred)
             })
             .cloned()
             .collect();
@@ -560,7 +661,7 @@ impl ClipsPage {
             |ui, range| {
                 ui.add_space(3.0);
                 for files in found.chunks(columns).skip(range.start).take(range.len()) {
-                    cards.row(ui, app, files);
+                    cards.row(ui, app, library, files);
                 }
             },
         );
@@ -600,10 +701,12 @@ impl ClipsPage {
                     Application::Unknown => "Unknown application".into(),
                 },
             );
+            ui.checkbox(&mut self.only_starred, "Starred");
             let is_filtered = !self.search.is_empty()
                 || self.length != Length::Any
                 || self.date != Date::Any
-                || self.application != Application::Any;
+                || self.application != Application::Any
+                || self.only_starred;
             if is_filtered && ui.button("Clear").clicked() {
                 *self = Self::default();
             }

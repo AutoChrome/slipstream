@@ -7,6 +7,9 @@
 - Text in the editor, with a choice of font, colour and outline. Press T or "Add text"
 - Bookmarks: press Ctrl+Alt+F8 when something good happens. The moment is marked on the wave bar, and in clips and the editor
 - Trim a clip on the Clips page by dragging its start and end. It takes a moment and loses no quality
+- Star the clips you want to keep. The Clips page shows how much space the rest use
+- Old clips can move to the Recycle Bin by themselves. This is off until you choose it in Settings
+- Fixed: a clip could not be renamed or deleted for a few seconds after it was shown
 - Fixed: text copied from other programs, such as a Discord webhook URL, could not be
   pasted, and links copied in Slipstream could not be pasted elsewhere
 

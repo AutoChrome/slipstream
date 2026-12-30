@@ -3309,6 +3309,7 @@ version = "0.5.0"
 dependencies = [
  "slipstream-core",
  "windows 0.101.0",
+ "windows-core 0.101.0",
 ]
 
 [[package]]

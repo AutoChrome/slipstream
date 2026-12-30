@@ -17,11 +17,13 @@ use crate::controller::Controller;
 use crate::format;
 use crate::sound_devices::SoundDevices;
 use crate::theme::bold;
+use crate::tidy::old_clips;
 use crate::updater::UpdateState;
 use crate::widgets::{choice, main_button, row, section, shorten};
 
 const BUFFER_LENGTHS: [u32; 9] = [30, 60, 120, 300, 600, 900, 1200, 1500, 1800];
 const RECENT_LENGTHS: [u32; 7] = [10, 15, 30, 60, 120, 300, 600];
+const TIDY_DAYS: [u32; 7] = [7, 14, 30, 60, 90, 180, 365];
 const FRAME_RATES: [u32; 7] = [30, 60, 90, 120, 144, 165, 240];
 
 /// Offered first for calls.
@@ -48,7 +50,11 @@ pub struct SettingsPage {
     sound_tiles: AppTiles,
     is_opening: bool,
     sound_devices: SoundDevices,
+    old: Option<OldClips>,
 }
+
+/// The folder and age they were counted for, and their number and size.
+type OldClips = ((PathBuf, u32), Receiver<(usize, u64)>, Option<(usize, u64)>);
 
 impl SettingsPage {
     pub fn new(config: Config) -> Self {
@@ -62,6 +68,7 @@ impl SettingsPage {
             sound_tiles: AppTiles::default(),
             is_opening: false,
             sound_devices: SoundDevices::default(),
+            old: None,
         }
     }
 
@@ -70,6 +77,7 @@ impl SettingsPage {
     pub fn open(&mut self, screen: Option<String>) {
         self.draft.capture.screen = screen;
         self.is_opening = true;
+        self.old = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui, controller: &Controller) {
@@ -308,6 +316,13 @@ impl SettingsPage {
                     "Tell me when a clip is saved",
                 );
             });
+            row(ui, "Old clips", |ui| self.old_clips(ui, controller));
+            if self.draft.output.tidy_after_days.is_some() {
+                row(ui, "", |ui| {
+                    let text = "Clips with a star, a new name or a place in a project always stay, and so do exports.";
+                    ui.label(RichText::new(text).weak());
+                });
+            }
         });
 
         section(ui, "Shortcuts", |ui| {
@@ -342,6 +357,44 @@ impl SettingsPage {
             ui.label(RichText::new(error).color(colour));
         }
         ui.add_space(20.0);
+    }
+
+    fn old_clips(&mut self, ui: &mut Ui, controller: &Controller) {
+        let folder = controller.folder(&self.draft);
+        let days = &mut self.draft.output.tidy_after_days;
+        let mut is_on = days.is_some();
+        let text = "Move to the Recycle Bin after";
+        if ui.checkbox(&mut is_on, text).changed() {
+            *days = is_on.then_some(30);
+        }
+        let Some(days) = days else { return };
+        choice(ui, "Age of old clips", days, &TIDY_DAYS, |d| match d {
+            365 => "a year".into(),
+            d => format!("{d} days"),
+        });
+        // Counted in the background, as every clip has to be opened.
+        let wanted = (folder, *days);
+        if self.old.as_ref().is_none_or(|(for_, _, _)| *for_ != wanted) {
+            let (sender, counted) = std::sync::mpsc::channel();
+            let (projects, ctx) = (controller.projects_folder(), ui.ctx().clone());
+            let (folder, days) = wanted.clone();
+            std::thread::spawn(move || {
+                let old = old_clips(&folder, &projects, days);
+                let _ = sender.send((old.len(), old.iter().map(|f| f.bytes).sum()));
+                ctx.request_repaint();
+            });
+            self.old = Some((wanted, counted, None));
+        }
+        if let Some((_, counted, found)) = &mut self.old {
+            *found = counted.try_recv().ok().or(*found);
+            let text = match found {
+                None => "Counting".into(),
+                Some((0, _)) => "None are that old yet".into(),
+                Some((1, bytes)) => format!("1 clip is that old, {}", format::size(*bytes)),
+                Some((n, bytes)) => format!("{n} clips are that old, {}", format::size(*bytes)),
+            };
+            ui.label(RichText::new(text).weak());
+        }
     }
 
     fn when_to_record(&mut self, ui: &mut Ui, controller: &Controller) {

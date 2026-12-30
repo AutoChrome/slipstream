@@ -27,6 +27,7 @@ mod sound_devices;
 mod strip;
 mod textures;
 mod theme;
+mod tidy;
 mod trim;
 #[cfg(test)]
 mod ui_tests;

@@ -1009,6 +1009,88 @@ fn recording_can_wait_for_the_charger() {
 
 #[test]
 #[ignore = "needs a GPU and ffmpeg"]
+fn clips_are_starred() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    controller.toggle_pause();
+    let clips = setup.clips();
+    let first = clips.join("First.mp4");
+    let source = "-f lavfi -i testsrc2=s=640x360:r=10:d=5 -pix_fmt yuv420p -c:v libx264";
+    ffmpeg(source, &first);
+    std::fs::copy(&first, clips.join("Second.mp4")).unwrap();
+    let modified = first.metadata().unwrap().modified().unwrap();
+    // Listed second.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(clips.join("Second.mp4"));
+    file.unwrap()
+        .set_modified(modified + Duration::from_secs(1))
+        .unwrap();
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 860.0));
+    click(&mut harness, "Clips");
+    wait_for(&mut harness, "both cards", |h| {
+        h.query_all_by_label("Star").count() == 2
+    });
+    settle(&mut harness, 500);
+    let star = harness.get_all_by_label("Star").last().unwrap();
+    star.click();
+    harness.run_steps(4);
+    let starred = || {
+        let is_starred = |f: &clips::SavedFile| {
+            let mut file = std::fs::File::open(&f.path).unwrap();
+            slipstream_mp4::read_facts(&mut file).unwrap().is_starred
+        };
+        let mut all = clips::list(&clips);
+        all.retain(is_starred);
+        all
+    };
+    wait_for(&mut harness, "a star", |_| starred().len() == 1);
+    assert_eq!(starred()[0].name, "First");
+    assert_eq!(first.metadata().unwrap().modified().unwrap(), modified);
+    settle(&mut harness, 500);
+    picture(&mut harness, "stars.png");
+    harness.get_by_label_contains("without a star");
+    // It keeps its star, and its date, while the list is read again.
+    for _ in 0..40 {
+        settle(&mut harness, 90);
+        assert!(harness.query_by_label("Remove star").is_some());
+    }
+    // It plays as before.
+    let log = Command::new("ffmpeg")
+        .args(["-v", "warning", "-xerror", "-i"])
+        .arg(&first)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(log.status.success() && log.stderr.is_empty(), "{log:?}");
+    click(&mut harness, "Starred");
+    assert!(harness.query_by_label("Play Second").is_none());
+    click(&mut harness, "Remove star");
+    wait_for(&mut harness, "no star", |_| starred().is_empty());
+
+    // Off until asked for, and then it says what it would do.
+    assert_eq!(controller.config().output.tidy_after_days, None);
+    click(&mut harness, "Settings");
+    let tidy = harness.get_by_label("Move to the Recycle Bin after");
+    tidy.scroll_to_me();
+    harness.run_steps(6);
+    click(&mut harness, "Move to the Recycle Bin after");
+    wait_for(&mut harness, "the count", |h| {
+        h.query_by_label("None are that old yet").is_some()
+    });
+    picture(&mut harness, "tidy.png");
+    click(&mut harness, "Apply changes");
+    let days = Config::load(&setup.config).unwrap().output.tidy_after_days;
+    assert_eq!(days, Some(30));
+    settle(&mut harness, 300);
+    assert_eq!(clips::list(&clips).len(), 2);
+    drop(harness);
+    controller.stop();
+}
+
+#[test]
+#[ignore = "needs a GPU and ffmpeg"]
 fn a_clip_is_trimmed() {
     let setup = Setup::new();
     let controller = &setup.controller;

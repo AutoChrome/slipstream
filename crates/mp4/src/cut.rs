@@ -33,6 +33,10 @@ impl Cuttable {
         Ok(Some(Self { clip, facts }))
     }
 
+    pub fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
     pub fn length(&self) -> Ticks {
         self.clip.end
     }

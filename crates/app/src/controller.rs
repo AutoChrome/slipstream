@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use slipstream_buffer::Limits;
@@ -25,10 +26,12 @@ use crate::known_apps::KnownApps;
 use crate::sharing::{self, Folders, Outcome, Sharing, Task};
 use crate::updater::{Host, UpdateState, Updater};
 use crate::watch::{self, App, Decision, Hold, Watcher};
-use crate::{AnyError, format};
+use crate::{AnyError, clips, format, tidy};
 
 /// Leaves room for the date and time within the longest allowed name.
 const MAX_PREFIX_CHARS: usize = 40;
+/// How long to wait before looking for old clips again.
+const TIDY_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiMessage {
@@ -63,6 +66,8 @@ struct Current {
     /// What is recorded, if only certain applications are.
     app: Option<App>,
     explained_tray: bool,
+    /// When old clips were last looked for.
+    tidied: Option<Instant>,
     /// Start the program again after quitting, as it was updated.
     restart: bool,
 }
@@ -135,6 +140,7 @@ impl Controller {
                 hold: None,
                 app: None,
                 explained_tray: false,
+                tidied: None,
                 restart: false,
             }),
             ui,
@@ -143,6 +149,7 @@ impl Controller {
             updater: OnceLock::new(),
         }));
         controller.follow();
+        controller.tidy();
         let stamp = controller.0.path.with_file_name("last-update-check");
         let updater = Updater::start(stamp, controller.clone())?;
         let _ = controller.0.updater.set(updater);
@@ -207,6 +214,7 @@ impl Controller {
                     );
                     self.current().saves += 1;
                     self.report(Notice::Saved(clip), "Clip saved", &text);
+                    self.tidy();
                 }
                 Input::Replay(Event::SaveFailed(reason)) => {
                     let text = format!("The clip was not saved: {reason}");
@@ -216,6 +224,29 @@ impl Controller {
             }
             self.repaint();
         }
+    }
+
+    /// Moves old clips to the Recycle Bin now and then, if that is wanted.
+    fn tidy(&self) {
+        let (folder, days) = {
+            let mut current = self.current();
+            let Some(days) = current.config.output.tidy_after_days else {
+                return;
+            };
+            if current.tidied.is_some_and(|t| t.elapsed() < TIDY_INTERVAL) {
+                return;
+            }
+            current.tidied = Some(Instant::now());
+            (self.folder(&current.config), days)
+        };
+        let controller = self.clone();
+        let projects = self.projects_folder();
+        std::thread::spawn(move || {
+            if tidy::tidy(&folder, &projects, days, clips::recycle) > 0 {
+                controller.current().saves += 1;
+                controller.repaint();
+            }
+        });
     }
 
     fn recorded(&self, clip: Option<SavedClip>, problem: Option<String>) {
@@ -751,9 +782,13 @@ impl Controller {
         config.save(&self.0.path)?;
         let mut current = self.current();
         current.unavailable = self.0.shell.bind(Some(bindings(&config)));
+        if current.config.output != config.output {
+            current.tidied = None;
+        }
         current.config = config;
         self.configure_replay(&current);
         drop(current);
+        self.tidy();
         self.follow();
         Ok(())
     }

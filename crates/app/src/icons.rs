@@ -7,6 +7,8 @@ use eframe::egui::{
     Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use crate::theme::YELLOW;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Replay,
@@ -39,6 +41,8 @@ pub enum Icon {
     Pick,
     Share,
     Tick,
+    Star,
+    Starred,
 }
 
 /// Paints into a square. Coordinates below run from 0 to 24.
@@ -220,6 +224,25 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
                 (19.0, 11.0),
                 (16.0, 11.0),
             ]);
+        }
+        Icon::Star | Icon::Starred => {
+            let point = |n: usize| {
+                let angle = std::f32::consts::PI * (n as f32 / 5.0 - 0.5);
+                let far = if n.is_multiple_of(2) { 9.5 } else { 4.2 };
+                (12.0 + far * angle.cos(), 12.8 + far * angle.sin())
+            };
+            if icon == Icon::Starred {
+                let gold = |points: Vec<(f32, f32)>| {
+                    let points = points.iter().map(|p| at(p.0, p.1)).collect();
+                    painter.add(Shape::convex_polygon(points, YELLOW, Stroke::NONE));
+                };
+                gold((0..5).map(|n| point(n * 2 + 1)).collect());
+                for n in 0..5 {
+                    gold(vec![point(n * 2), point(n * 2 + 1), point(n * 2 + 9)]);
+                }
+            } else {
+                line(&(0..=10).map(point).collect::<Vec<_>>());
+            }
         }
         Icon::Back => line(&[(14.5, 5.0), (7.5, 12.0), (14.5, 19.0)]),
         Icon::Pick => {

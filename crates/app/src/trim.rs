@@ -12,7 +12,7 @@ use eframe::egui::{
 use slipstream_core::Ticks;
 use slipstream_core::output::{rename_file, write_new_file};
 use slipstream_editor::{Player, Size};
-use slipstream_mp4::{Cuttable, Mp4Error};
+use slipstream_mp4::{Cuttable, Mp4Error, set_starred};
 use slipstream_project::Project;
 
 use crate::clips::{paint_flag, recycle};
@@ -490,6 +490,9 @@ pub fn write(
         if let Ok(time) = modified
             && remove.is_some()
         {
+            if source.facts().is_starred {
+                set_starred(out, true)?;
+            }
             out.set_modified(time)?;
         }
         Ok(())

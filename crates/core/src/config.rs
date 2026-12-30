@@ -142,6 +142,9 @@ pub struct Output {
     pub name_prefix: String,
     /// Show a Windows notification when a clip is saved.
     pub notify: bool,
+    /// Move clips to the Recycle Bin at this age, unless they are favourites.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tidy_after_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +270,7 @@ impl Default for Output {
             directory: None,
             name_prefix: "Slipstream".into(),
             notify: true,
+            tidy_after_days: None,
         }
     }
 }
@@ -392,6 +396,9 @@ impl Config {
         )?;
         if let Some(mib) = self.buffer.max_ram_mib {
             in_range("buffer.max_ram_mib", mib, 64, 256 * 1024)?;
+        }
+        if let Some(days) = self.output.tidy_after_days {
+            in_range("output.tidy_after_days", days, 1, 3650)?;
         }
         if let Some(dir) = &self.output.directory {
             output::validate_output_dir(dir)?;
@@ -553,7 +560,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_rejected_and_never_saved() {
-        let edits: [fn(&mut Config); 13] = [
+        let edits: [fn(&mut Config); 14] = [
             |c| c.video.fps = 0,
             |c| c.video.bitrate_kbps = u32::MAX,
             |c| {
@@ -568,6 +575,7 @@ mod tests {
             |c| c.output.name_prefix = r"..\x".into(),
             |c| c.hotkeys.save_recent = c.hotkeys.save_all,
             |c| c.hotkeys.bookmark = c.hotkeys.save_all,
+            |c| c.output.tidy_after_days = Some(0),
             |c| c.audio.bitrate_kbps = 1,
             |c| {
                 c.audio.microphone_device = Some(AudioDevice {

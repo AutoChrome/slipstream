@@ -68,11 +68,12 @@ impl ReplayPage {
                 });
             });
             ui.add_space(4.0);
+            library.read_facts(ui.ctx());
             ui.spacing_mut().item_spacing.y = 18.0;
             let columns = Cards::columns(ui);
             let latest: Vec<_> = library.files.iter().take(columns * 2).cloned().collect();
             for files in latest.chunks(columns) {
-                cards.row(ui, app, files);
+                cards.row(ui, app, library, files);
             }
         });
     }

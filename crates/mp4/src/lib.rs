@@ -15,6 +15,7 @@ mod facts;
 pub mod nal;
 mod reader;
 mod recording;
+mod star;
 mod writer;
 
 pub use app_name::append_app_name;
@@ -24,6 +25,7 @@ pub use facts::{Facts, read_facts};
 pub use nal::VideoConfig;
 pub use reader::{Index, IndexedSample, TrackFacts, read_index, track_facts};
 pub use recording::Recording;
+pub use star::set_starred;
 pub use writer::{AudioTrack, Clip, Sample, VideoTrack, write_clip};
 
 #[derive(Debug, thiserror::Error)]

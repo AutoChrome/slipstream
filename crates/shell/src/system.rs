@@ -17,11 +17,12 @@ use windows::Win32::UI::Shell::{
     FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
     FOFX_RECYCLEONDELETE, FOLDERID_Videos, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, IFileOpenDialog,
-    IFileOperation, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
-    SIGDN_FILESYSPATH, ShellExecuteW,
+    IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
+    KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+    ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PWSTR, Result, w};
+use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR, Ref, Result, implement, w};
 
 /// Bytes of RAM in this computer.
 pub fn total_ram() -> u64 {
@@ -125,12 +126,121 @@ pub fn pick_media() -> Result<Vec<PathBuf>> {
     })
 }
 
+/// Stops Windows from deleting for good what does not fit in the Recycle Bin,
+/// which it would do without asking.
+#[implement(IFileOperationProgressSink)]
+struct OnlyRecycle;
+
+impl IFileOperationProgressSink_Impl for OnlyRecycle_Impl {
+    fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            return Err(E_ABORT.into());
+        }
+        Ok(())
+    }
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Moves a file to the Recycle Bin. Fails, leaving it where it is, if the drive
-/// has none.
+/// has none or the file does not fit.
 pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
     in_apartment(|| {
         // SAFETY: COM is running on this thread, the path is a valid string for
-        // the call that parses it, and no callback is given.
+        // the call that parses it. The callback is only used during the last call.
         unsafe {
             let operation: IFileOperation =
                 CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
@@ -143,7 +253,8 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
             )?;
             let name = HSTRING::from(path);
             let item: IShellItem = SHCreateItemFromParsingName(&name, None)?;
-            operation.DeleteItem(&item, None)?;
+            let sink: IFileOperationProgressSink = OnlyRecycle.into();
+            operation.DeleteItem(&item, &sink)?;
             operation.PerformOperations()?;
             if operation.GetAnyOperationsAborted()?.as_bool() {
                 return Err(E_ABORT.into());
@@ -255,5 +366,16 @@ mod tests {
         assert_eq!(read(255, 0), (true, false));
         assert_eq!(read(0, 255), (false, false));
         power_source();
+    }
+
+    #[test]
+    #[ignore = "leaves a tiny file in the Recycle Bin"]
+    fn files_go_to_the_recycle_bin() {
+        let name = format!("slipstream-test-{}.txt", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, "Made by a test of Slipstream").unwrap();
+        move_to_recycle_bin(&path).unwrap();
+        assert!(!path.exists());
+        assert!(move_to_recycle_bin(&path).is_err());
     }
 }
