@@ -353,7 +353,20 @@ mod tests {
             }),
             sounds: vec!["System audio".into(), "Microphone".into()],
             shown_for: None,
+            bookmarks: vec![],
         }
+    }
+
+    #[test]
+    fn bookmarks_follow_the_clip() {
+        let mut project = Project::new(1920, 1080, 60);
+        let mut media = media(10);
+        media.bookmarks = vec![s(1.0), s(4.0), s(8.0)];
+        let id = project.add(media, 0, s(5.0));
+        let clip = project.clip_mut(id).unwrap();
+        (clip.from, clip.to, clip.speed) = (s(2.0), s(8.0), 2.0);
+        // The first is cut off, and the last is just past the end.
+        assert_eq!(clip.bookmarks().collect::<Vec<_>>(), [s(6.0)]);
     }
 
     fn s(seconds: f64) -> Ticks {

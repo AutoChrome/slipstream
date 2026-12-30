@@ -5,12 +5,15 @@ use std::io::{Read, Seek, SeekFrom};
 use slipstream_core::Ticks;
 
 use crate::app_name::name_in;
+use crate::bookmarks::{LONGEST_BOX, bookmarks_in};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     pub length: Option<Ticks>,
     /// The application it shows, if Slipstream made it and knew.
     pub app: Option<String>,
+    /// Moments the user marked, counted from the start.
+    pub bookmarks: Vec<Ticks>,
 }
 
 /// Quick even for large files, as only the start of each of their parts is read.
@@ -25,8 +28,10 @@ pub fn read_facts(file: &mut (impl Read + Seek)) -> std::io::Result<Facts> {
         }
         file.seek(SeekFrom::Start(at))?;
         // Enough for every part that matters.
-        let mut start = Vec::with_capacity(256);
-        file.by_ref().take(256).read_to_end(&mut start)?;
+        let mut start = Vec::with_capacity(LONGEST_BOX);
+        file.by_ref()
+            .take(LONGEST_BOX as u64)
+            .read_to_end(&mut start)?;
         let size = match number(&start, 0, 4) {
             Some(1) => number(&start, 8, 8).unwrap_or(0),
             Some(size) => size,
@@ -38,7 +43,10 @@ pub fn read_facts(file: &mut (impl Read + Seek)) -> std::io::Result<Facts> {
         start.truncate(usize::try_from(size).unwrap_or(usize::MAX));
         match &start[4..8] {
             b"moov" => facts.length = length_in(&start[8..]),
-            b"uuid" => facts.app = name_in(&start).or(facts.app),
+            b"uuid" => {
+                facts.app = name_in(&start).or(facts.app);
+                facts.bookmarks = bookmarks_in(&start).unwrap_or(facts.bookmarks);
+            }
             _ => {}
         }
         at += size;
@@ -70,7 +78,7 @@ fn length_in(index: &[u8]) -> Option<Ticks> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::append_app_name;
+    use crate::{append_app_name, append_bookmarks};
     use std::io::Cursor;
 
     fn sized(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -92,13 +100,24 @@ mod tests {
         file.extend(&index);
         let read = |bytes: &[u8]| read_facts(&mut Cursor::new(bytes)).unwrap();
         let length = Some(Ticks::from_millis(2500));
-        assert_eq!(read(&file), Facts { length, app: None });
+        let plain = Facts {
+            length,
+            ..Default::default()
+        };
+        assert_eq!(read(&file), plain);
         append_app_name(&mut file, "").unwrap();
         append_app_name(&mut file, "Näme\n of a game").unwrap();
         let app = Some("Näme of a game".to_owned());
-        assert_eq!(read(&file), Facts { length, app });
+        let bookmarks = vec![Ticks::ZERO, Ticks::from_millis(1234)];
+        append_bookmarks(&mut file, &bookmarks).unwrap();
+        let all = Facts {
+            length,
+            app,
+            bookmarks,
+        };
+        assert_eq!(read(&file), all);
         for cut in 0..file.len() {
-            assert_eq!(read(&file[..cut]).app, None);
+            assert_eq!(read(&file[..cut]).bookmarks, []);
         }
         assert_eq!(read(b"not a video at all, but some text"), Facts::default());
     }

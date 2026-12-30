@@ -12,6 +12,7 @@ use slipstream_project::{Clip, ClipId, Edge, History, Project, VOLUMES, snap};
 
 use super::inspector::times;
 use super::{CLIP_BLUE, Dragged};
+use crate::clips::paint_flag;
 use crate::format;
 use crate::icons::{self, Icon};
 use crate::theme::{DEEP_BLUE, PALE_BLUE, WHITE, YELLOW, bold, regular};
@@ -390,7 +391,7 @@ impl View {
         let reach = ticks(f64::from(REACH) / self.scale);
         let others = project.clips().filter(|c| c.id != clip.id);
         let points: Vec<Ticks> = others
-            .flat_map(|c| [c.start, c.end()])
+            .flat_map(|c| [c.start, c.end()].into_iter().chain(c.bookmarks()))
             .chain([Ticks::ZERO, self.time])
             .collect();
         let near = |time: Ticks| snap(time, points.iter().copied(), reach).map(|p| (p, p - time));
@@ -523,6 +524,12 @@ impl View {
         }
         if is_off {
             painter.rect_filled(shape, 4.0, Color32::from_black_alpha(120));
+        }
+
+        for time in clip.bookmarks() {
+            let x = self.x(lanes, time);
+            let top = pos2(x, title.bottom());
+            paint_flag(&painter, top, shape.bottom() - top.y);
         }
 
         let mut text = clip.name();

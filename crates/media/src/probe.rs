@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use slipstream_core::Ticks;
+use slipstream_mp4::read_facts;
 use slipstream_project::{Media, Picture};
 use windows::Win32::Media::MediaFoundation::{
     MF_MT_FRAME_RATE, MFMediaType_Audio, MFMediaType_Video,
@@ -56,7 +57,14 @@ pub fn probe(path: &Path) -> Result<Media, MediaError> {
         picture,
         sounds: sounds.collect(),
         shown_for: None,
+        bookmarks: bookmarks(path),
     })
+}
+
+/// Only Slipstream's own files have any.
+fn bookmarks(path: &Path) -> Vec<Ticks> {
+    let facts = std::fs::File::open(path).and_then(|mut f| read_facts(&mut f));
+    facts.map(|f| f.bookmarks).unwrap_or_default()
 }
 
 /// Images can be shown for as long as anyone likes.
@@ -74,5 +82,6 @@ fn probe_image(path: &Path) -> Result<Media, MediaError> {
         }),
         sounds: vec![],
         shown_for: Some(images.round.unwrap_or(STILL).min(LONGEST)),
+        bookmarks: vec![],
     })
 }

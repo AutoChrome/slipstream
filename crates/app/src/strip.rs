@@ -11,7 +11,7 @@ use slipstream_core::Ticks;
 use slipstream_engine::Status;
 
 use crate::format;
-use crate::theme::{DEEP_BLUE, PALE_BLUE, WHITE, regular};
+use crate::theme::{DEEP_BLUE, PALE_BLUE, WHITE, YELLOW, regular};
 
 const HEIGHT: f32 = 132.0;
 const LABELS: f32 = 22.0;
@@ -64,6 +64,20 @@ pub fn show(ui: &mut Ui, status: &Status, length: u32, selected: &mut u32) -> Re
     painter.rect_filled(rect, 4.0, DEEP_BLUE);
 
     draw_flow(&painter, rect, status, full, held.min(full), selected_ago);
+
+    // Flags at the moments the user marked.
+    for time in &status.bookmarks {
+        let ago = (status.end - *time).as_secs_f64().max(0.0) as f32;
+        if ago > held.min(full) {
+            continue;
+        }
+        let (x, top) = (x_of(ago).max(rect.left() + 1.0), rect.top() + 4.0);
+        painter.vline(x, top..=rect.bottom() - 4.0, Stroke::new(1.5, YELLOW));
+        // It points back at the footage, so the newest ones fit too.
+        let flag = [(0.0, 0.0), (-11.0, 5.0), (0.0, 10.0)];
+        let flag = flag.map(|(dx, dy)| pos2(x + dx, top + dy)).to_vec();
+        painter.add(Shape::convex_polygon(flag, YELLOW, Stroke::NONE));
+    }
 
     // Where the saved part begins, with a handle to drag.
     let x = x_of(selected_ago).max(rect.left() + 2.0);

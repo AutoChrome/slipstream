@@ -191,6 +191,7 @@ impl Controller {
                 Input::Action(Action::TogglePause, _) => self.toggle_pause(),
                 Input::Action(Action::PowerChanged, _) => self.power_changed(power_source()),
                 Input::Action(Action::ToggleRecording, time) => self.toggle_recording(time),
+                Input::Action(Action::Bookmark, time) => self.0.replay.bookmark(time),
                 Input::Action(Action::SaveAll, time) => self.save(time, None),
                 Input::Action(Action::SaveRecent, time) => {
                     let seconds = self.current().config.hotkeys.save_recent_secs;
@@ -359,6 +360,10 @@ impl Controller {
 
     pub fn save_now(&self, seconds: Option<u32>) {
         self.save(now(), seconds);
+    }
+
+    pub fn bookmark_now(&self) {
+        self.0.replay.bookmark(now());
     }
 
     pub fn power(&self) -> PowerSource {
@@ -850,6 +855,7 @@ fn bindings(config: &Config) -> Bindings {
         save_recent: config.hotkeys.save_recent,
         save_all: config.hotkeys.save_all,
         toggle_recording: config.hotkeys.toggle_recording,
+        bookmark: config.hotkeys.bookmark,
     }
 }
 
@@ -910,6 +916,7 @@ fn tray_state(config: &Config, status: &Status, hold: Option<&Hold>) -> TrayStat
         ),
         save_all: format!("Save everything\t{}", keys.save_all),
         toggle_recording: format!("{start_or_stop}\t{}", keys.toggle_recording),
+        bookmark: format!("Bookmark this moment\t{}", keys.bookmark),
     }
 }
 

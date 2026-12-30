@@ -213,6 +213,7 @@ mod tests {
                 }),
                 sounds: vec!["System audio".into()],
                 shown_for: None,
+                bookmarks: vec![Ticks(5_000_000), Ticks(120_000_000)],
             },
             1,
             Ticks(3_333_333),

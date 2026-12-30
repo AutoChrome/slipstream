@@ -151,6 +151,7 @@ mod tests {
             }),
             sounds: vec!["a".into(), "b".into()],
             shown_for: None,
+            bookmarks: vec![],
         };
         let most = Some(20 << 20);
         for (seconds, size, frames) in [

@@ -14,7 +14,9 @@ use slipstream_audio::{AAC_CONFIG, CHANNELS, SAMPLE_RATE};
 use slipstream_buffer::{Snapshot, Stored};
 use slipstream_core::output::create_new_file;
 use slipstream_core::{Ticks, TrackId};
-use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Recording, VideoTrack, append_app_name};
+use slipstream_mp4::{
+    AudioTrack, Clip, Mp4Error, Recording, VideoTrack, append_app_name, append_bookmarks,
+};
 use slipstream_win::free_space;
 
 use crate::StreamInfo;
@@ -47,8 +49,8 @@ impl Part {
 
 enum Message {
     Part(Part),
-    /// When it ends, and which application it shows.
-    Finish(Ticks, Option<String>),
+    /// When it ends, which application it shows, and the bookmarks.
+    Finish(Ticks, Option<String>, Vec<Ticks>),
 }
 
 /// How a recording ended.
@@ -159,7 +161,7 @@ impl ActiveRecording {
     }
 
     /// Completes the file in the background. It will end at `end`.
-    pub fn finish(mut self, end: Ticks, app: Option<String>) {
+    pub fn finish(mut self, end: Ticks, app: Option<String>, bookmarks: Vec<Ticks>) {
         for track in [
             TrackId::Video,
             TrackId::SystemAudio,
@@ -170,7 +172,7 @@ impl ActiveRecording {
         }
         self.hand_over();
         // If the disk is far behind, the writer ends with the last part instead.
-        let _ = self.messages.try_send(Message::Finish(end, app));
+        let _ = self.messages.try_send(Message::Finish(end, app, bookmarks));
     }
 }
 
@@ -186,10 +188,12 @@ fn write(
     // Without `Finish`, the end of the last part is the best answer.
     let mut end = None;
     let mut app = None;
+    let mut bookmarks = vec![];
     for message in messages {
         let part = match message {
             Message::Part(part) => part,
-            Message::Finish(time, name) => {
+            Message::Finish(time, name, marks) => {
+                bookmarks = marks;
                 end = Some(time);
                 app = name;
                 break;
@@ -215,6 +219,7 @@ fn write(
     let end = end.unwrap_or(written_until);
     let finished = recording.finish(end).and_then(|mut file| {
         append_app_name(&mut file, app.as_deref().unwrap_or_default())?;
+        append_bookmarks(&mut file, &bookmarks)?;
         Ok(())
     });
     if let Err(e) = finished {

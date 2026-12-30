@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Key, Label, Rect, RichText, Role, ScrollArea, Sense,
+    self, Align2, Color32, CornerRadius, Key, Label, Pos2, Rect, RichText, Role, ScrollArea, Sense,
     Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use slipstream_core::Ticks;
@@ -19,7 +19,7 @@ use slipstream_shell::{local_time, move_to_recycle_bin, open_file, show_in_folde
 use crate::controller::Controller;
 use crate::format;
 use crate::icons::{self, Icon};
-use crate::theme::{DEEP_BLUE, PALE_BLUE, SIGN_BLUE, WHITE, bold, regular};
+use crate::theme::{DEEP_BLUE, PALE_BLUE, SIGN_BLUE, WHITE, YELLOW, bold, regular};
 use crate::widgets::{choice, main_button, modal, style_for_blue, within};
 use crate::window::{App, Go};
 
@@ -186,6 +186,22 @@ impl Cards {
             let badge = Rect::from_min_size(picture.max - size - Vec2::splat(6.0), size);
             painter.rect_filled(badge, 4.0, SIGN_BLUE);
             painter.galley(badge.min + vec2(6.0, 3.0), text, WHITE);
+            let marks = media.as_ref().and_then(|m| m.as_ref().ok());
+            let marks = marks.map_or(0, |m| m.bookmarks.len());
+            if marks > 0 {
+                let text = painter.layout_no_wrap(marks.to_string(), bold(13.0), WHITE);
+                let size = text.size() + vec2(28.0, 6.0);
+                let corner = picture.left_bottom() + vec2(6.0, -6.0 - size.y);
+                let badge = Rect::from_min_size(corner, size);
+                painter.rect_filled(badge, 4.0, SIGN_BLUE);
+                painter.galley(badge.min + vec2(22.0, 3.0), text, WHITE);
+                let mark = pos2(badge.left() + 8.0, badge.top() + 5.0);
+                paint_flag(&painter, mark, badge.height() - 10.0);
+                let s = if marks == 1 { "" } else { "s" };
+                let id = ui.scope_id().with("bookmarks");
+                ui.interact(badge, id, Sense::hover())
+                    .on_hover_text(format!("{marks} bookmark{s}"));
+            }
         } else if let Some(Err(_)) = media {
             let text = "Cannot be read";
             let centre = Align2::CENTER_CENTER;
@@ -332,6 +348,14 @@ fn recycle(path: &Path) -> Result<(), String> {
         Ok(result) => result.map_err(|e| e.message()),
         Err(_) => Err("something went wrong".into()),
     }
+}
+
+/// The sign for a bookmark, with the top of its pole at `top`.
+pub fn paint_flag(painter: &egui::Painter, top: Pos2, height: f32) {
+    painter.vline(top.x, top.y..=top.y + height, Stroke::new(1.5, YELLOW));
+    let flag = [(0.0, 0.0), (9.0, 4.5), (0.0, 9.0)];
+    let flag = flag.map(|(dx, dy)| top + vec2(dx, dy)).to_vec();
+    painter.add(egui::Shape::convex_polygon(flag, YELLOW, Stroke::NONE));
 }
 
 /// Fills `rect` with an image, cutting off what sticks out.

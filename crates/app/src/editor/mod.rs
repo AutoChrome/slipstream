@@ -18,7 +18,7 @@ use eframe::egui::{
 use slipstream_core::Ticks;
 use slipstream_core::output::{rename_file, sanitise_stem};
 use slipstream_editor::{Player, Size};
-use slipstream_project::{ClipId, History, Layer, Media, Project, Text};
+use slipstream_project::{Clip, ClipId, History, Layer, Media, Project, Text};
 
 use crate::clips::{Library, paint_covering};
 use crate::format;
@@ -777,6 +777,15 @@ impl Open {
             // The letter itself must not end up in the text.
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
             self.add_text();
+        }
+        if pressed(none, Key::B) {
+            let time = self.time();
+            let all = || self.history.project().clips().flat_map(Clip::bookmarks);
+            // Playing goes on from the start after the last one, like a song.
+            let next = all().filter(|t| *t > time).min().or_else(|| all().min());
+            if let Some(next) = next {
+                self.seek(next);
+            }
         }
         if pressed(none, Key::Space) {
             self.toggle_playing();

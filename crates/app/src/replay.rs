@@ -134,6 +134,13 @@ impl ReplayPage {
                     controller.save_now(None);
                 }
             });
+            ui.add_enabled_ui(is_active, |ui| {
+                let hint = "Marks this moment, so you can find it again";
+                let button = on_blue(ui, "Bookmark", 19.0, false);
+                if button.on_hover_text(hint).clicked() {
+                    controller.bookmark_now();
+                }
+            });
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -142,6 +149,7 @@ impl ReplayPage {
                 for text in [
                     format!("{} saves the last {recent}", keys.save_recent),
                     format!("{} saves everything", keys.save_all),
+                    format!("{} marks a moment", keys.bookmark),
                 ] {
                     ui.label(RichText::new(text).font(regular(13.0)).color(PALE_BLUE));
                 }

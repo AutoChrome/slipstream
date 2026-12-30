@@ -52,6 +52,7 @@ impl Setup {
         config.hotkeys.save_recent = "Ctrl+Alt+Shift+F5".parse().unwrap();
         config.hotkeys.save_all = "Ctrl+Alt+Shift+F6".parse().unwrap();
         config.hotkeys.toggle_recording = "Ctrl+Alt+Shift+F7".parse().unwrap();
+        config.hotkeys.bookmark = "Ctrl+Alt+Shift+F8".parse().unwrap();
         config.save(&path).unwrap();
         std::fs::create_dir(dir.path().join("clips")).unwrap();
         let (ui, messages) = channel();
@@ -1002,6 +1003,52 @@ fn recording_can_wait_for_the_charger() {
     controller.power_changed(power(true, false));
     settle(&mut harness, 500);
     assert_eq!(controller.status().state, State::Paused);
+    drop(harness);
+    controller.stop();
+}
+
+#[test]
+#[ignore = "records the screen for a few seconds, and needs a GPU"]
+fn moments_are_bookmarked() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 860.0));
+    wait_for(&mut harness, "footage", |_| {
+        controller.status().held() > Ticks::from_secs(2)
+    });
+    controller.toggle_recording_now();
+    settle(&mut harness, 1_000);
+    click(&mut harness, "Bookmark");
+    let marked = slipstream_win::now();
+    settle(&mut harness, 1_500);
+    assert_eq!(controller.status().bookmarks.len(), 1);
+    picture(&mut harness, "bookmark.png");
+    let passed = (slipstream_win::now() - marked).as_secs_f64();
+    controller.toggle_recording_now();
+    controller.save_now(None);
+    wait_for(&mut harness, "both files", |_| controller.saves() == 2);
+    // The moment itself, wherever each file starts.
+    let clips = clips::list(&setup.clips());
+    assert_eq!(clips.len(), 2);
+    for clip in &clips {
+        let mut file = std::fs::File::open(&clip.path).unwrap();
+        let facts = slipstream_mp4::read_facts(&mut file).unwrap();
+        let [mark] = facts.bookmarks[..] else {
+            panic!("{facts:?}");
+        };
+        let after = (facts.length.unwrap() - mark).as_secs_f64();
+        // The click itself takes a few frames, before and after.
+        assert!((after - passed).abs() < 0.4, "{after} {passed}");
+    }
+    click(&mut harness, "Clips");
+    settle(&mut harness, 1_500);
+    picture(&mut harness, "bookmark-clips.png");
+    harness.get_all_by_label("Edit").next().unwrap().click();
+    settle(&mut harness, 1_500);
+    harness.key_press(Key::B);
+    settle(&mut harness, 500);
+    picture(&mut harness, "bookmark-editor.png");
     drop(harness);
     controller.stop();
 }

@@ -20,7 +20,9 @@ use slipstream_buffer::{GopRing, Limits, Snapshot, Stored};
 use slipstream_capture::{AppNames, AppProcesses, CaptureError, Target, WindowId};
 use slipstream_core::output::write_new_file;
 use slipstream_core::{Packet, Ticks, TrackId, config};
-use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Sample, VideoTrack, append_app_name, write_clip};
+use slipstream_mp4::{
+    AudioTrack, Clip, Mp4Error, Sample, VideoTrack, append_app_name, append_bookmarks, write_clip,
+};
 use slipstream_win::{adapters, now};
 
 use crate::app_log::AppLog;
@@ -77,6 +79,8 @@ pub struct Status {
     /// End of the footage.
     pub end: Ticks,
     pub bytes: u64,
+    /// Moments the user marked in the footage, oldest first.
+    pub bookmarks: Vec<Ticks>,
     /// The memory limit is keeping the buffer shorter than asked for.
     pub is_byte_limited: bool,
     /// Frames lost in the last minute because the GPU could not keep up.
@@ -133,6 +137,7 @@ enum Message {
     Audio(AudioSource, AudioEvent),
     Configure(ReplaySettings),
     SetPaused(bool),
+    Bookmark(Ticks),
     Save {
         until: Ticks,
         recent: Option<Ticks>,
@@ -213,6 +218,7 @@ impl Replay {
             writers: 0,
             names: AppNames::default(),
             apps: AppLog::default(),
+            bookmarks: vec![],
         };
         let thread = std::thread::Builder::new()
             .name("replay buffer".into())
@@ -249,6 +255,11 @@ impl Replay {
     /// Pausing keeps the footage until recording starts again.
     pub fn set_paused(&self, paused: bool) {
         self.send(Message::SetPaused(paused));
+    }
+
+    /// Marks a moment, to be found again in the footage and what is saved of it.
+    pub fn bookmark(&self, time: Ticks) {
+        self.send(Message::Bookmark(time));
     }
 
     /// Saves everything up to `until`, or only the last `recent` of it, as a
@@ -312,6 +323,8 @@ struct Job {
     name: String,
     /// What it shows most of the time.
     app: Option<String>,
+    /// Counted from the start.
+    bookmarks: Vec<Ticks>,
 }
 
 /// One track of sound, as the settings ask for it.
@@ -407,6 +420,8 @@ struct Worker {
     names: AppNames,
     /// Which application was used, about once a second.
     apps: AppLog,
+    /// Moments the user marked, oldest first.
+    bookmarks: Vec<Ticks>,
 }
 
 impl Worker {
@@ -479,6 +494,13 @@ impl Worker {
             Message::SetPaused(false) => {
                 if self.recorder.is_none() {
                     self.start_recorder();
+                }
+            }
+            Message::Bookmark(time) => {
+                // Without footage, there is nothing to mark.
+                if self.recorder.is_some() {
+                    self.bookmarks.push(time);
+                    self.publish();
                 }
             }
             Message::Save {
@@ -590,7 +612,9 @@ impl Worker {
             // A frozen last image would only pad the file.
             let end = self.ring.received_until(TrackId::Video).unwrap_or(until);
             let app = self.apps.main_app(active.start, end);
-            active.finish(until.min(end), app);
+            let end = until.min(end);
+            let bookmarks = self.bookmarks_between(active.start, end);
+            active.finish(end, app, bookmarks);
         }
     }
 
@@ -695,6 +719,13 @@ impl Worker {
         }
     }
 
+    /// Counted from `start`.
+    fn bookmarks_between(&self, start: Ticks, end: Ticks) -> Vec<Ticks> {
+        let inside = self.bookmarks.iter().filter(|t| (start..end).contains(t));
+        inside.map(|t| *t - start).collect()
+    }
+
+    /// Notes the application in use, and forgets what is no longer needed.
     fn note_app(&mut self) {
         let time = now();
         let app = match self.settings.source {
@@ -706,6 +737,9 @@ impl Worker {
         let held = self.ring.gops().next().map(|(start, _)| start);
         let oldest = [recorded, held].into_iter().flatten().min();
         self.apps.note(time, app, oldest);
+        if let Some(oldest) = oldest {
+            self.bookmarks.retain(|t| *t >= oldest);
+        }
     }
 
     fn count_drops(&mut self) {
@@ -827,6 +861,7 @@ impl Worker {
         let snapshot = self.ring.snapshot(until, save.recent).ok_or(EMPTY)?;
         let info = self.info.clone().ok_or(EMPTY)?;
         let app = self.apps.main_app(snapshot.start, snapshot.end);
+        let bookmarks = self.bookmarks_between(snapshot.start, snapshot.end);
         self.jobs
             .try_send(Job {
                 snapshot,
@@ -834,6 +869,7 @@ impl Worker {
                 directory: self.settings.directory.clone(),
                 name: save.name,
                 app,
+                bookmarks,
             })
             .map_err(|_| "too many clips are already being saved")?;
         self.saving += 1;
@@ -855,6 +891,7 @@ impl Worker {
                 .received_until(TrackId::Video)
                 .unwrap_or(Ticks::ZERO),
             bytes: self.ring.bytes(),
+            bookmarks: self.bookmarks.clone(),
             is_byte_limited: self.ring.is_byte_limited(),
             recently_dropped: self.dropped.back().map_or(0, |d| d - oldest_drops),
             video_size: self.info.as_ref().map(|i| (i.width, i.height)),
@@ -929,6 +966,7 @@ fn write(job: Job) -> Result<SavedClip, Mp4Error> {
     let path = write_new_file::<Mp4Error>(&job.directory, &job.name, "mp4", |file| {
         write_clip(file, clip)?;
         append_app_name(file, job.app.as_deref().unwrap_or_default())?;
+        append_bookmarks(file, &job.bookmarks)?;
         Ok(())
     })?;
     Ok(SavedClip { path, length })

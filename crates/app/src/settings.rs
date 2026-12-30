@@ -32,6 +32,7 @@ enum Shortcut {
     SaveRecent,
     SaveAll,
     Record,
+    Bookmark,
 }
 
 pub struct SettingsPage {
@@ -331,6 +332,10 @@ impl SettingsPage {
             row(ui, "Start and stop recording", |ui| {
                 self.shortcut_button(ui, controller, Shortcut::Record);
             });
+            row(ui, "Bookmark a moment", |ui| {
+                self.shortcut_button(ui, controller, Shortcut::Bookmark);
+                ui.label("Marks it on the wave bar and in clips, without saving");
+            });
         });
         if let Some(error) = &self.key_error {
             let colour = ui.visuals().error_fg_color;
@@ -398,6 +403,7 @@ impl SettingsPage {
             Shortcut::SaveRecent => &mut self.draft.hotkeys.save_recent,
             Shortcut::SaveAll => &mut self.draft.hotkeys.save_all,
             Shortcut::Record => &mut self.draft.hotkeys.toggle_recording,
+            Shortcut::Bookmark => &mut self.draft.hotkeys.bookmark,
         }
     }
 

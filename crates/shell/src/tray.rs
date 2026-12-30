@@ -51,6 +51,7 @@ pub enum Action {
     SaveRecent,
     SaveAll,
     ToggleRecording,
+    Bookmark,
     TogglePause,
     Quit,
     /// Not from the user: the charger may have been plugged in or unplugged.
@@ -58,10 +59,11 @@ pub enum Action {
 }
 
 /// The menu's order. An entry's command number is its position here plus one.
-const MENU: [Action; 6] = [
+const MENU: [Action; 7] = [
     Action::Open,
     Action::SaveRecent,
     Action::SaveAll,
+    Action::Bookmark,
     Action::ToggleRecording,
     Action::TogglePause,
     Action::Quit,
@@ -78,6 +80,7 @@ pub struct TrayState {
     pub save_recent: String,
     pub save_all: String,
     pub toggle_recording: String,
+    pub bookmark: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +88,7 @@ pub struct Bindings {
     pub save_recent: Hotkey,
     pub save_all: Hotkey,
     pub toggle_recording: Hotkey,
+    pub bookmark: Hotkey,
 }
 
 enum Command {
@@ -420,6 +424,7 @@ impl Tray {
             (Action::SaveRecent, b.save_recent),
             (Action::SaveAll, b.save_all),
             (Action::ToggleRecording, b.toggle_recording),
+            (Action::Bookmark, b.bookmark),
         ] {
             let id = MENU.iter().position(|a| *a == action).unwrap_or(0) as i32;
             // SAFETY: the window belongs to this thread; the rest are numbers.
@@ -510,6 +515,7 @@ fn show_menu(window: HWND) {
                 Action::Open => "Open Slipstream",
                 Action::SaveRecent => &state.save_recent,
                 Action::SaveAll => &state.save_all,
+                Action::Bookmark => &state.bookmark,
                 Action::ToggleRecording => &state.toggle_recording,
                 Action::TogglePause if state.can_pause => "Pause replay",
                 Action::TogglePause => "Resume replay",

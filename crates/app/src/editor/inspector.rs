@@ -393,6 +393,7 @@ impl Open {
             ("Space", "Play or pause"),
             ("S", "Split at the marker"),
             ("T", "Add text"),
+            ("B", "Go to the next bookmark"),
             ("Del", "Delete the clip"),
             ("Shift+Del", "Delete and close the gap"),
             ("Ctrl+D", "Duplicate the clip"),

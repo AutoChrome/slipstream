@@ -151,6 +151,8 @@ pub struct Hotkeys {
     pub save_recent: Hotkey,
     pub save_recent_secs: u32,
     pub toggle_recording: Hotkey,
+    /// Marks a moment without saving anything.
+    pub bookmark: Hotkey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +271,20 @@ impl Default for Output {
     }
 }
 
+impl Hotkeys {
+    /// Settings from an older version do not have the newer shortcuts, whose
+    /// usual keys may be in use for something else there.
+    fn make_room(&mut self) {
+        let older = [self.save_all, self.save_recent, self.toggle_recording];
+        let others = (1..=8).rev().map(|n| format!("Ctrl+Alt+F{n}"));
+        let mut others = others.filter_map(|k| k.parse().ok());
+        while older.contains(&self.bookmark) {
+            let Some(key) = others.next() else { return };
+            self.bookmark = key;
+        }
+    }
+}
+
 impl Default for Hotkeys {
     fn default() -> Self {
         let key = |s: &str| s.parse().expect("built-in hotkeys are valid");
@@ -277,6 +293,7 @@ impl Default for Hotkeys {
             save_recent: key("Ctrl+Alt+F10"),
             save_recent_secs: 30,
             toggle_recording: key("Ctrl+Alt+F11"),
+            bookmark: key("Ctrl+Alt+F8"),
         }
     }
 }
@@ -334,7 +351,8 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.into()),
         };
-        let config: Self = toml::from_str(&text)?;
+        let mut config: Self = toml::from_str(&text)?;
+        config.hotkeys.make_room();
         config.validate()?;
         Ok(config)
     }
@@ -396,11 +414,11 @@ impl Config {
             5,
             MAX_BUFFER_SECS,
         )?;
-        if h.save_all == h.save_recent || h.save_all == h.toggle_recording {
-            return Err(ConfigError::DuplicateHotkey(h.save_all));
-        }
-        if h.save_recent == h.toggle_recording {
-            return Err(ConfigError::DuplicateHotkey(h.save_recent));
+        let keys = [h.save_all, h.save_recent, h.toggle_recording, h.bookmark];
+        for (n, key) in keys.iter().enumerate() {
+            if keys[..n].contains(key) {
+                return Err(ConfigError::DuplicateHotkey(*key));
+            }
         }
         Ok(())
     }
@@ -475,6 +493,17 @@ impl Resolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_shortcut_gives_way_to_older_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let text = "[hotkeys]\nsave_all = \"Ctrl+Alt+F8\"\ntoggle_recording = \"Ctrl+Alt+F7\"";
+        std::fs::write(&path, text).unwrap();
+        let keys = Config::load(&path).unwrap().hotkeys;
+        assert_eq!(keys.save_all.to_string(), "Ctrl+Alt+F8");
+        assert_eq!(keys.bookmark.to_string(), "Ctrl+Alt+F6");
+    }
     use proptest::prelude::*;
 
     #[test]
@@ -524,7 +553,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_rejected_and_never_saved() {
-        let edits: [fn(&mut Config); 12] = [
+        let edits: [fn(&mut Config); 13] = [
             |c| c.video.fps = 0,
             |c| c.video.bitrate_kbps = u32::MAX,
             |c| {
@@ -538,6 +567,7 @@ mod tests {
             |c| c.output.directory = Some(r"C:\a\..\b".into()),
             |c| c.output.name_prefix = r"..\x".into(),
             |c| c.hotkeys.save_recent = c.hotkeys.save_all,
+            |c| c.hotkeys.bookmark = c.hotkeys.save_all,
             |c| c.audio.bitrate_kbps = 1,
             |c| {
                 c.audio.microphone_device = Some(AudioDevice {

@@ -150,6 +150,9 @@ pub struct Media {
         skip_serializing_if = "Option::is_none"
     )]
     pub shown_for: Option<Ticks>,
+    /// Moments the user marked while recording.
+    #[serde(default, with = "all_ticks", skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<Ticks>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -257,6 +260,7 @@ impl Media {
             }),
             sounds: vec![],
             shown_for: Some(Ticks::from_secs(3)),
+            bookmarks: vec![],
         }
     }
 
@@ -314,6 +318,14 @@ impl Clip {
     /// The moment in the source that is shown at `time` on the timeline.
     pub fn source_time(&self, time: Ticks) -> Ticks {
         self.from + Ticks(((time - self.start).0 as f64 * self.speed).round() as i64)
+    }
+
+    /// Where the source's bookmarks are on the timeline, if the clip shows them.
+    pub fn bookmarks(&self) -> impl Iterator<Item = Ticks> {
+        let shown = self.media.bookmarks.iter();
+        shown
+            .filter(|t| (self.from..self.to).contains(t))
+            .map(|t| self.start + Ticks(((*t - self.from).0 as f64 / self.speed).round() as i64))
     }
 
     /// Strength of the fades at `time`, from 0 to 1.
@@ -382,6 +394,24 @@ impl Project {
     pub(crate) fn repair_ids(&mut self) {
         let highest = self.clips().map(|c| c.id.0).max().unwrap_or(0);
         self.next_id = self.next_id.max(highest.saturating_add(1));
+    }
+}
+
+mod all_ticks {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use slipstream_core::Ticks;
+
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Time(#[serde(with = "super::ticks")] Ticks);
+
+    pub fn serialize<S: Serializer>(all: &[Ticks], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(all.iter().map(|t| t.as_secs_f64()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Ticks>, D::Error> {
+        let all = Vec::<Time>::deserialize(d)?;
+        Ok(all.into_iter().map(|t| t.0).collect())
     }
 }
 

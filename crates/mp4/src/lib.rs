@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod app_name;
+mod bookmarks;
 mod facts;
 pub mod nal;
 mod reader;
@@ -16,6 +17,7 @@ mod recording;
 mod writer;
 
 pub use app_name::append_app_name;
+pub use bookmarks::{MAX_BOOKMARKS, append_bookmarks};
 pub use facts::{Facts, read_facts};
 pub use nal::VideoConfig;
 pub use reader::{Index, IndexedSample, TrackFacts, read_index, track_facts};
