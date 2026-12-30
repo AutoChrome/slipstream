@@ -82,9 +82,32 @@ pub enum Resolution {
 #[serde(default, deny_unknown_fields)]
 pub struct Audio {
     pub system: bool,
+    /// `None` follows the default device of Windows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_device: Option<AudioDevice>,
     pub microphone: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone_device: Option<AudioDevice>,
     /// Per track.
     pub bitrate_kbps: u32,
+}
+
+/// Speakers, headphones or a microphone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioDevice {
+    /// Given by Windows.
+    pub id: String,
+    /// What the user knows it by, also while it is not connected.
+    pub name: String,
+}
+
+impl AudioDevice {
+    /// Whether it can be stored.
+    pub fn is_valid(&self) -> bool {
+        let is_text = |t: &str| (1..=512).contains(&t.len()) && !t.chars().any(char::is_control);
+        is_text(&self.id) && is_text(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,7 +225,9 @@ impl Default for Audio {
     fn default() -> Self {
         Self {
             system: true,
+            system_device: None,
             microphone: true,
+            microphone_device: None,
             bitrate_kbps: 160,
         }
     }
@@ -262,6 +287,8 @@ pub enum ConfigError {
     DuplicateHotkey(Hotkey),
     #[error("a list of apps is too long, or has a name that is not valid")]
     Apps,
+    #[error("a sound device has an ID or a name that is not valid")]
+    AudioDevice,
     #[error("the filename prefix contains characters that are not allowed")]
     NamePrefix,
     #[error(transparent)]
@@ -318,6 +345,10 @@ impl Config {
             }
         }
         in_range("audio.bitrate_kbps", self.audio.bitrate_kbps, 96, 192)?;
+        let chosen = [&self.audio.system_device, &self.audio.microphone_device];
+        if !chosen.into_iter().flatten().all(AudioDevice::is_valid) {
+            return Err(ConfigError::AudioDevice);
+        }
         in_range(
             "buffer.seconds",
             self.buffer.seconds,
@@ -442,6 +473,20 @@ mod tests {
     }
 
     #[test]
+    fn sound_devices_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut c = Config::default();
+        assert!(!toml::to_string_pretty(&c).unwrap().contains("device"));
+        c.audio.microphone_device = Some(AudioDevice {
+            id: "{0.0.1.00000000}.{6f}".into(),
+            name: "Mikrofon \"Büro\" (2- USB)".into(),
+        });
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+    }
+
+    #[test]
     fn partial_files_use_defaults_and_typos_are_errors() {
         let c: Config = toml::from_str("[video]\nfps = 90\nresolution = \"1440p\"").unwrap();
         assert_eq!(
@@ -454,7 +499,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_rejected_and_never_saved() {
-        let edits: [fn(&mut Config); 11] = [
+        let edits: [fn(&mut Config); 12] = [
             |c| c.video.fps = 0,
             |c| c.video.bitrate_kbps = u32::MAX,
             |c| {
@@ -469,6 +514,12 @@ mod tests {
             |c| c.output.name_prefix = r"..\x".into(),
             |c| c.hotkeys.save_recent = c.hotkeys.save_all,
             |c| c.audio.bitrate_kbps = 1,
+            |c| {
+                c.audio.microphone_device = Some(AudioDevice {
+                    id: "x\0".into(),
+                    name: "Desk".into(),
+                })
+            },
             |c| c.apps.only = vec!["a\nb".into()],
             |c| c.apps.except = vec!["a".into(); MAX_APPS + 1],
         ];

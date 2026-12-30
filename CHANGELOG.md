@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- Choose which speakers or headphones, and which microphone, Slipstream listens to.
+  Without a choice it follows the Windows default, as before
+
 ## 0.4.0
 
 - Share clips and exports to Google Drive: drag them onto your Drive, or connect your

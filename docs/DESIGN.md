@@ -64,6 +64,9 @@ cannot accumulate.
   A test checks this, because sync depends on it.
 - If the default device changes, recording follows it within a second. While
   there is no device, the track is silent and the window says why.
+- A device chosen in the settings is found by its ID, or else by its name if only one
+  has it, as USB devices get another ID in another port. While it is not connected the
+  track is silent. No other device takes its place, as that might hear something private.
 - Sound runs exactly while video does, and carries on when video restarts.
 - A Bluetooth headset switches to call quality while its microphone is in use.
   That is a limit of Bluetooth. Turning the microphone off avoids it.

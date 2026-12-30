@@ -695,6 +695,65 @@ fn library_items_are_dropped_in_and_shared() {
     controller.stop();
 }
 
+/// Only paused, so that nothing is listened to.
+#[test]
+#[ignore = "needs a GPU and a sound device"]
+fn sound_devices_can_be_chosen() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    controller.toggle_pause();
+    let started = Instant::now();
+    while controller.status().state != State::Paused {
+        assert!(started.elapsed().as_secs() < 10);
+        sleep(Duration::from_millis(20));
+    }
+    let mut config = controller.config();
+    config.audio.system = true;
+    config.audio.microphone = true;
+    config.audio.microphone_device = Some(slipstream_core::config::AudioDevice {
+        id: "gone".into(),
+        name: "Old headset".into(),
+    });
+    controller.apply(config).unwrap();
+
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 900.0));
+    harness.run_steps(4);
+    click(&mut harness, "Settings");
+    let menu = |harness: &mut Harness<'_>, name: &str| {
+        let menu = harness.get_by_role_and_label(Role::ComboBox, name);
+        menu.scroll_to_me();
+        harness.run_steps(8);
+        harness.get_by_role_and_label(Role::ComboBox, name).click();
+        harness.run_steps(4);
+    };
+    settle(&mut harness, 1_500);
+    menu(&mut harness, "Microphone device");
+    harness.get_by_label("Old headset (not connected)");
+    picture(&mut harness, "sound-menu.png");
+    click(&mut harness, "Windows default");
+    settle(&mut harness, 300);
+    picture(&mut harness, "sound.png");
+
+    // The first real one for the speakers.
+    let speakers = std::thread::spawn(|| {
+        let _runtime = slipstream_win::MediaRuntime::new().unwrap();
+        slipstream_audio::devices(slipstream_audio::AudioSource::System).unwrap()
+    });
+    let speakers = speakers.join().unwrap();
+    menu(&mut harness, "System sound device");
+    if let Some(first) = speakers.first() {
+        click(&mut harness, &crate::widgets::shorten(&first.name, 46));
+    }
+    click(&mut harness, "Apply changes");
+    let saved = Config::load(&setup.config).unwrap();
+    assert_eq!(saved.audio.system_device.as_ref(), speakers.first());
+    assert_eq!(saved.audio.microphone_device, None);
+    assert_eq!(controller.status().state, State::Paused);
+    drop(harness);
+    controller.stop();
+}
+
 /// Not a real one, so Google would refuse it.
 fn google_account(service: &str) -> slipstream_publish::google::Account {
     let account = serde_json::json!({

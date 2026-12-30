@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use eframe::egui::{
     self, Button, Frame, Key, Label, Margin, Panel, RichText, ScrollArea, Slider, TextEdit, Ui,
 };
+use slipstream_audio::AudioSource;
 use slipstream_core::config::{AppMode, Codec, Config, MAX_BUFFER_SECS, Resolution};
 use slipstream_core::hotkey::Hotkey;
 use slipstream_shell::pick_folder;
@@ -14,6 +15,7 @@ use slipstream_update::Version;
 use crate::app_tiles::AppTiles;
 use crate::controller::Controller;
 use crate::format;
+use crate::sound_devices::SoundDevices;
 use crate::theme::bold;
 use crate::updater::UpdateState;
 use crate::widgets::{choice, main_button, row, section};
@@ -39,6 +41,7 @@ pub struct SettingsPage {
     picked_folder: Option<Receiver<Option<PathBuf>>>,
     app_tiles: AppTiles,
     is_opening: bool,
+    sound_devices: SoundDevices,
 }
 
 impl SettingsPage {
@@ -51,6 +54,7 @@ impl SettingsPage {
             picked_folder: None,
             app_tiles: AppTiles::default(),
             is_opening: false,
+            sound_devices: SoundDevices::default(),
         }
     }
 
@@ -204,14 +208,27 @@ impl SettingsPage {
             });
         });
 
+        self.sound_devices.refresh(ui);
         section(ui, "Sound", |ui| {
             row(ui, "System sound", |ui| {
                 ui.checkbox(&mut self.draft.audio.system, "Record what you hear");
             });
+            if self.draft.audio.system {
+                row(ui, "Listen to", |ui| {
+                    let chosen = &mut self.draft.audio.system_device;
+                    self.sound_devices.menu(ui, AudioSource::System, chosen);
+                });
+            }
             row(ui, "Microphone", |ui| {
                 ui.checkbox(&mut self.draft.audio.microphone, "Record your voice")
                     .on_hover_text("Kept as a separate track, so it can be turned down later");
             });
+            if self.draft.audio.microphone {
+                row(ui, "Listen to", |ui| {
+                    let chosen = &mut self.draft.audio.microphone_device;
+                    self.sound_devices.menu(ui, AudioSource::Microphone, chosen);
+                });
+            }
         });
 
         section(ui, "Clips", |ui| {

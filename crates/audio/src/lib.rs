@@ -2,11 +2,13 @@
 //! as the video.
 
 mod aac;
+mod devices;
 mod recorder;
 mod timeline;
 mod wasapi;
 
 pub use aac::AacEncoder;
+pub use devices::{devices, pick};
 pub use recorder::{AudioEvent, AudioRecorder};
 pub use timeline::Timeline;
 pub use wasapi::AudioSource;

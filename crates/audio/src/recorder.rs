@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use slipstream_core::config::AudioDevice;
 use slipstream_core::{Packet, Ticks};
 use slipstream_win::{MediaRuntime, now};
 
@@ -28,9 +29,11 @@ pub enum AudioEvent {
 /// Records one source on its own thread until dropped.
 ///
 /// The packets never have gaps: silence stands in while nothing plays or the
-/// device is missing. If the default device changes, recording follows it.
+/// device is missing. Without a chosen device it follows the default one. A
+/// chosen one is never replaced by another, which might hear something private.
 pub struct AudioRecorder {
     source: AudioSource,
+    device: Option<AudioDevice>,
     kbps: u32,
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -40,6 +43,7 @@ impl AudioRecorder {
     /// `sink` is called on the audio thread, and must return quickly.
     pub fn start(
         source: AudioSource,
+        device: Option<AudioDevice>,
         kbps: u32,
         mut sink: impl FnMut(AudioEvent) + Send + 'static,
     ) -> Result<Self, AudioError> {
@@ -49,16 +53,18 @@ impl AudioRecorder {
             AudioSource::System => "system audio",
             AudioSource::Microphone => "microphone",
         };
+        let wanted = device.clone();
         let thread = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                if let Err(e) = record(source, kbps, &stop, &mut sink) {
+                if let Err(e) = record(source, wanted.as_ref(), kbps, &stop, &mut sink) {
                     let reason = AudioError::Encoder(e).to_string();
                     sink(AudioEvent::Problem(Some(reason)));
                 }
             })?;
         Ok(Self {
             source,
+            device,
             kbps,
             stopping,
             thread: Some(thread),
@@ -67,6 +73,11 @@ impl AudioRecorder {
 
     pub fn source(&self) -> AudioSource {
         self.source
+    }
+
+    /// `None` if it follows the default.
+    pub fn device(&self) -> Option<&AudioDevice> {
+        self.device.as_ref()
     }
 
     pub fn kbps(&self) -> u32 {
@@ -87,6 +98,7 @@ impl Drop for AudioRecorder {
 /// tried again.
 fn record(
     source: AudioSource,
+    wanted: Option<&AudioDevice>,
     kbps: u32,
     stop: &AtomicBool,
     sink: &mut impl FnMut(AudioEvent),
@@ -105,15 +117,18 @@ fn record(
     while !stop.load(Ordering::Acquire) {
         if now() >= next_check {
             next_check = now() + DEVICE_CHECK;
-            if stream.as_ref().is_none_or(|s| s.is_outdated(source)) {
+            if stream
+                .as_ref()
+                .is_none_or(|s| wanted.is_none() && s.is_outdated(source))
+            {
                 // The old one goes first, in case the device allows only one.
                 stream = None;
-                let found = match Stream::open(source) {
+                let found = match Stream::open(source, wanted) {
                     Ok(s) => {
                         stream = Some(s);
                         None
                     }
-                    Err(e) => Some(source.explain(&e)),
+                    Err(e) => Some(source.explain(wanted, &e)),
                 };
                 if found != problem {
                     sink(AudioEvent::Problem(found.clone()));
@@ -154,4 +169,54 @@ fn record(
         sound.clear();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::{default_device, devices, id_of};
+    use std::sync::mpsc::channel;
+
+    /// What happens within a second and a half. Nothing is kept.
+    fn listen(source: AudioSource, device: AudioDevice) -> (usize, Vec<Option<String>>) {
+        let (sender, events) = channel();
+        let recorder = AudioRecorder::start(source, Some(device), 96, move |event| {
+            let _ = sender.send(event);
+        });
+        std::thread::sleep(Duration::from_millis(1_500));
+        drop(recorder.unwrap());
+        let (mut packets, mut problems) = (0, vec![]);
+        for event in events {
+            match event {
+                AudioEvent::Packet(_) => packets += 1,
+                AudioEvent::Problem(problem) => problems.push(problem),
+            }
+        }
+        (packets, problems)
+    }
+
+    #[test]
+    #[ignore = "listens to the default devices for a moment"]
+    fn a_chosen_device_is_used_and_a_missing_one_is_silent() {
+        let _runtime = MediaRuntime::new().unwrap();
+        for source in [AudioSource::System, AudioSource::Microphone] {
+            let Ok(default) = default_device(source) else {
+                continue;
+            };
+            let id = id_of(&default).unwrap();
+            let mut all = devices(source).unwrap();
+            all.retain(|d| d.id == id);
+            let (packets, problems) = listen(source, all.remove(0));
+            assert!(packets > 40, "{packets}");
+            assert!(problems.is_empty(), "{problems:?}");
+        }
+        let gone = AudioDevice {
+            id: "gone".into(),
+            name: "Old headset".into(),
+        };
+        let (packets, problems) = listen(AudioSource::Microphone, gone);
+        assert!(packets > 40, "{packets}");
+        let expected = "Old headset is not connected, so it is not recorded.";
+        assert_eq!(problems, [Some(expected.to_owned())]);
+    }
 }

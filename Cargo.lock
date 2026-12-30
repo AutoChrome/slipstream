@@ -3061,6 +3061,7 @@ dependencies = [
  "egui_kittest",
  "serde",
  "serde_json",
+ "slipstream-audio",
  "slipstream-buffer",
  "slipstream-capture",
  "slipstream-core",

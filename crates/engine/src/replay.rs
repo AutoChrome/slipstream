@@ -605,9 +605,17 @@ impl Worker {
             AudioSource::System => settings.system,
             AudioSource::Microphone => settings.microphone,
         };
+        let device = |source| match source {
+            AudioSource::System => settings.system_device.as_ref(),
+            AudioSource::Microphone => settings.microphone_device.as_ref(),
+        };
         let is_recording = self.recorder.is_some();
-        self.audio
-            .retain(|r| is_recording && is_wanted(r.source()) && r.kbps() == settings.bitrate_kbps);
+        self.audio.retain(|r| {
+            is_recording
+                && is_wanted(r.source())
+                && r.device() == device(r.source())
+                && r.kbps() == settings.bitrate_kbps
+        });
         self.audio_problems
             .retain(|(s, _)| self.audio.iter().any(|r| r.source() == *s));
         for source in [AudioSource::System, AudioSource::Microphone] {
@@ -618,7 +626,8 @@ impl Worker {
                 continue;
             }
             let messages = self.messages.clone();
-            let started = AudioRecorder::start(source, settings.bitrate_kbps, move |event| {
+            let (device, kbps) = (device(source).cloned(), settings.bitrate_kbps);
+            let started = AudioRecorder::start(source, device, kbps, move |event| {
                 // Never waits. If the channel is full, something is badly wrong,
                 // and a lost packet is heard only as a brief gap.
                 let _ = messages.try_send(Message::Audio(source, event));

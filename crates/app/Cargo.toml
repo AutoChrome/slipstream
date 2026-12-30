@@ -10,6 +10,7 @@ publish.workspace = true
 eframe.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+slipstream-audio.workspace = true
 slipstream-buffer.workspace = true
 slipstream-capture.workspace = true
 slipstream-core.workspace = true

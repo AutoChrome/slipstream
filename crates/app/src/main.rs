@@ -23,6 +23,7 @@ mod setup;
 mod share;
 mod sharing;
 mod socials;
+mod sound_devices;
 mod strip;
 mod textures;
 mod theme;

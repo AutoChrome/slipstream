@@ -1,5 +1,6 @@
-//! Reading sound from Windows' default speakers and microphone.
+//! Reading sound from speakers and microphones.
 
+use slipstream_core::config::AudioDevice;
 use slipstream_core::{Ticks, TrackId};
 use slipstream_win::now;
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, ERROR_NOT_FOUND, HANDLE};
@@ -7,14 +8,14 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_DEVICE_IN_USE,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eCapture, eConsole,
-    eRender,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, WAVE_FORMAT_PCM,
+    WAVEFORMATEX,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Error, HRESULT, Result};
 
+use crate::devices::{chosen_device, default_device, id_of};
 use crate::{CHANNELS, SAMPLE_RATE};
 
 /// Sound Windows holds for us if this thread is late. Long, because a game may
@@ -39,20 +40,24 @@ impl AudioSource {
     }
 
     /// Explains a failure to the user.
-    pub(crate) fn explain(self, error: &Error) -> String {
-        let device = match self {
-            Self::System => "speakers or headphones",
-            Self::Microphone => "microphone",
+    pub(crate) fn explain(self, wanted: Option<&AudioDevice>, error: &Error) -> String {
+        let device = match (self, wanted) {
+            (_, Some(wanted)) => &wanted.name,
+            (Self::System, None) => "speakers or headphones",
+            (Self::Microphone, None) => "microphone",
         };
         let code = error.code();
         if code == HRESULT::from(ERROR_NOT_FOUND) {
-            format!("No {device} found.")
+            match wanted {
+                Some(_) => format!("{device} is not connected, so it is not recorded."),
+                None => format!("No {device} found."),
+            }
         } else if code == E_ACCESSDENIED && self == Self::Microphone {
             "Windows is blocking the microphone. Allow desktop apps to use it in Windows Settings, under Privacy & security, Microphone.".into()
         } else if code == AUDCLNT_E_DEVICE_IN_USE {
-            format!("Another program has exclusive use of the {device}.")
+            format!("Another program has exclusive use of this device: {device}.")
         } else {
-            format!("The {device} cannot be recorded: {error}.")
+            format!("This device cannot be recorded: {device}. {error}.")
         }
     }
 }
@@ -75,34 +80,14 @@ impl Drop for Event {
     }
 }
 
-fn default_device(source: AudioSource) -> Result<IMMDevice> {
-    let flow = match source {
-        AudioSource::System => eRender,
-        AudioSource::Microphone => eCapture,
-    };
-    // Not `eCommunications`, which would make Windows lower other sounds.
-    // SAFETY: COM runs on this thread, and only constants are passed.
-    unsafe {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        devices.GetDefaultAudioEndpoint(flow, eConsole)
-    }
-}
-
-fn id_of(device: &IMMDevice) -> Result<String> {
-    // SAFETY: Windows returns a string that the caller must free. It is copied
-    // first, and freed exactly once.
-    unsafe {
-        let raw = device.GetId()?;
-        let id = raw.to_string();
-        CoTaskMemFree(Some(raw.as_ptr().cast()));
-        Ok(id?)
-    }
-}
-
 impl Stream {
-    /// Opens whichever device is the default now, and starts recording it.
-    pub fn open(source: AudioSource) -> Result<Self> {
-        let device = default_device(source)?;
+    /// Opens the wanted device, or whichever is the default now, and starts
+    /// recording it.
+    pub fn open(source: AudioSource, wanted: Option<&AudioDevice>) -> Result<Self> {
+        let device = match wanted {
+            Some(wanted) => chosen_device(source, wanted)?,
+            None => default_device(source)?,
+        };
         let frame_bytes = CHANNELS * 2;
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -137,7 +122,8 @@ impl Stream {
         }
     }
 
-    /// Whether the user has since chosen another default device.
+    /// Whether the user has since chosen another default device. Only matters
+    /// while following the default.
     pub fn is_outdated(&self, source: AudioSource) -> bool {
         default_device(source)
             .and_then(|d| id_of(&d))
