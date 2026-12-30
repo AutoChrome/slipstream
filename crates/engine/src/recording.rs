@@ -31,6 +31,7 @@ struct Part {
     video: Vec<Stored>,
     system: Vec<Stored>,
     microphone: Vec<Stored>,
+    voice: Vec<Stored>,
 }
 
 impl Part {
@@ -39,6 +40,7 @@ impl Part {
             TrackId::Video => &mut self.video,
             TrackId::SystemAudio => &mut self.system,
             TrackId::Microphone => &mut self.microphone,
+            TrackId::VoiceChat => &mut self.voice,
         }
     }
 }
@@ -102,7 +104,11 @@ impl ActiveRecording {
                 height: side(info.height),
                 samples: vec![],
             },
-            audio: vec![track("System audio"), track("Microphone")],
+            audio: vec![
+                track("System audio"),
+                track("Microphone"),
+                track("Voice chat"),
+            ],
         };
         let recording = Recording::new(file, clip)?;
         let (messages, received) = sync_channel(MAX_WAITING);
@@ -118,6 +124,7 @@ impl ActiveRecording {
                 video: opening.video,
                 system: opening.system,
                 microphone: opening.microphone,
+                voice: opening.voice,
             },
             messages,
             bytes,
@@ -153,7 +160,12 @@ impl ActiveRecording {
 
     /// Completes the file in the background. It will end at `end`.
     pub fn finish(mut self, end: Ticks, app: Option<String>) {
-        for track in [TrackId::Video, TrackId::SystemAudio, TrackId::Microphone] {
+        for track in [
+            TrackId::Video,
+            TrackId::SystemAudio,
+            TrackId::Microphone,
+            TrackId::VoiceChat,
+        ] {
             self.part.track(track).retain(|p| p.pts < end);
         }
         self.hand_over();
@@ -184,7 +196,11 @@ fn write(
             }
         };
         let last = part.video.last().map(|p| p.pts + p.duration);
-        let sound = vec![samples(part.system), samples(part.microphone)];
+        let sound = vec![
+            samples(part.system),
+            samples(part.microphone),
+            samples(part.voice),
+        ];
         if let Err(e) = recording.write(samples(part.video), sound) {
             problem = Some(e.to_string());
             break;

@@ -13,9 +13,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use slipstream_audio::{AAC_CONFIG, AudioEvent, AudioRecorder, AudioSource, CHANNELS, SAMPLE_RATE};
+use slipstream_audio::{
+    AAC_CONFIG, AudioEvent, AudioRecorder, AudioSource, CHANNELS, Listen, SAMPLE_RATE,
+};
 use slipstream_buffer::{GopRing, Limits, Snapshot, Stored};
-use slipstream_capture::{AppNames, CaptureError, Target, WindowId};
+use slipstream_capture::{AppNames, AppProcesses, CaptureError, Target, WindowId};
 use slipstream_core::output::write_new_file;
 use slipstream_core::{Packet, Ticks, TrackId, config};
 use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Sample, VideoTrack, append_app_name, write_clip};
@@ -312,6 +314,72 @@ struct Job {
     app: Option<String>,
 }
 
+/// One track of sound, as the settings ask for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sound {
+    source: AudioSource,
+    from: Origin,
+    kbps: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Origin {
+    Device(Option<config::AudioDevice>),
+    Only {
+        apps: Vec<String>,
+        except: Option<String>,
+    },
+    Except(String),
+}
+
+impl Sound {
+    fn wanted(settings: &config::Audio) -> Vec<Self> {
+        let voice = settings.voice_app.clone();
+        let system = match &voice {
+            _ if settings.only_chosen_apps => Origin::Only {
+                apps: settings.chosen_apps.clone(),
+                except: voice.clone(),
+            },
+            Some(voice) => Origin::Except(voice.clone()),
+            None => Origin::Device(settings.system_device.clone()),
+        };
+        let microphone = Origin::Device(settings.microphone_device.clone());
+        let calls = voice.map(|voice| Origin::Only {
+            apps: vec![voice],
+            except: None,
+        });
+        [
+            (AudioSource::System, settings.system.then_some(system)),
+            (
+                AudioSource::Microphone,
+                settings.microphone.then_some(microphone),
+            ),
+            (AudioSource::VoiceChat, calls),
+        ]
+        .into_iter()
+        .filter_map(|(source, from)| {
+            Some(Self {
+                source,
+                from: from?,
+                kbps: settings.bitrate_kbps,
+            })
+        })
+        .collect()
+    }
+
+    fn listen(&self) -> std::io::Result<Listen> {
+        let find = |wanted, unwanted| {
+            let processes = AppProcesses::watch(wanted, unwanted)?;
+            std::io::Result::Ok(Box::new(move || processes.found()))
+        };
+        Ok(match self.from.clone() {
+            Origin::Device(device) => Listen::Device(device),
+            Origin::Only { apps, except } => Listen::Only(find(apps, except)?),
+            Origin::Except(app) => Listen::Except(find(vec![app], None)?),
+        })
+    }
+}
+
 struct Worker {
     preview: Arc<PreviewFeed>,
     settings: ReplaySettings,
@@ -322,7 +390,7 @@ struct Worker {
     jobs: SyncSender<Job>,
     recorder: Option<VideoRecorder>,
     /// Running exactly while video is.
-    audio: Vec<AudioRecorder>,
+    audio: Vec<(Sound, AudioRecorder)>,
     audio_problems: Vec<(AudioSource, String)>,
     /// Describes the footage in `ring`.
     info: Option<StreamInfo>,
@@ -546,7 +614,7 @@ impl Worker {
     /// The time up to which every track has arrived.
     fn received_all(&self) -> Option<Ticks> {
         std::iter::once(TrackId::Video)
-            .chain(self.audio.iter().map(|r| r.source().track()))
+            .chain(self.audio.iter().map(|(sound, _)| sound.source.track()))
             .map(|track| self.ring.received_until(track))
             .min()
             .flatten()
@@ -600,40 +668,28 @@ impl Worker {
     /// Starts and stops sound to match the settings and the video. Recorders
     /// that are already right carry on without a gap.
     fn update_audio(&mut self) {
-        let settings = &self.settings.audio;
-        let is_wanted = |source| match source {
-            AudioSource::System => settings.system,
-            AudioSource::Microphone => settings.microphone,
+        let wanted = match &self.recorder {
+            Some(_) => Sound::wanted(&self.settings.audio),
+            None => vec![],
         };
-        let device = |source| match source {
-            AudioSource::System => settings.system_device.as_ref(),
-            AudioSource::Microphone => settings.microphone_device.as_ref(),
-        };
-        let is_recording = self.recorder.is_some();
-        self.audio.retain(|r| {
-            is_recording
-                && is_wanted(r.source())
-                && r.device() == device(r.source())
-                && r.kbps() == settings.bitrate_kbps
-        });
+        self.audio.retain(|(sound, _)| wanted.contains(sound));
         self.audio_problems
-            .retain(|(s, _)| self.audio.iter().any(|r| r.source() == *s));
-        for source in [AudioSource::System, AudioSource::Microphone] {
-            if !is_recording
-                || !is_wanted(source)
-                || self.audio.iter().any(|r| r.source() == source)
-            {
+            .retain(|(s, _)| self.audio.iter().any(|(sound, _)| sound.source == *s));
+        for sound in wanted {
+            if self.audio.iter().any(|(s, _)| *s == sound) {
                 continue;
             }
             let messages = self.messages.clone();
-            let (device, kbps) = (device(source).cloned(), settings.bitrate_kbps);
-            let started = AudioRecorder::start(source, device, kbps, move |event| {
-                // Never waits. If the channel is full, something is badly wrong,
-                // and a lost packet is heard only as a brief gap.
-                let _ = messages.try_send(Message::Audio(source, event));
+            let source = sound.source;
+            let started = sound.listen().map_err(Into::into).and_then(|listen| {
+                AudioRecorder::start(source, listen, sound.kbps, move |event| {
+                    // Never waits. If the channel is full, something is badly
+                    // wrong, and a lost packet is heard only as a brief gap.
+                    let _ = messages.try_send(Message::Audio(source, event));
+                })
             });
             match started {
-                Ok(recorder) => self.audio.push(recorder),
+                Ok(recorder) => self.audio.push((sound, recorder)),
                 Err(e) => self.audio_problems.push((source, e.to_string())),
             }
         }
@@ -894,6 +950,7 @@ pub fn clip_from_snapshot(snapshot: Snapshot, info: StreamInfo) -> Clip<Stored> 
         audio: vec![
             track("System audio", snapshot.system),
             track("Microphone", snapshot.microphone),
+            track("Voice chat", snapshot.voice),
         ],
         video: VideoTrack {
             config: info.config,

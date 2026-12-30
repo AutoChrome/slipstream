@@ -7,7 +7,7 @@ use eframe::egui::{
     self, Button, Frame, Key, Label, Margin, Panel, RichText, ScrollArea, Slider, TextEdit, Ui,
 };
 use slipstream_audio::AudioSource;
-use slipstream_core::config::{AppMode, Codec, Config, MAX_BUFFER_SECS, Resolution};
+use slipstream_core::config::{AppMode, Apps, Codec, Config, MAX_BUFFER_SECS, Resolution};
 use slipstream_core::hotkey::Hotkey;
 use slipstream_shell::pick_folder;
 use slipstream_update::Version;
@@ -18,11 +18,14 @@ use crate::format;
 use crate::sound_devices::SoundDevices;
 use crate::theme::bold;
 use crate::updater::UpdateState;
-use crate::widgets::{choice, main_button, row, section};
+use crate::widgets::{choice, main_button, row, section, shorten};
 
 const BUFFER_LENGTHS: [u32; 9] = [30, 60, 120, 300, 600, 900, 1200, 1500, 1800];
 const RECENT_LENGTHS: [u32; 7] = [10, 15, 30, 60, 120, 300, 600];
 const FRAME_RATES: [u32; 7] = [30, 60, 90, 120, 144, 165, 240];
+
+/// Offered first for calls.
+const VOICE_APP: &str = "Discord";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shortcut {
@@ -40,6 +43,8 @@ pub struct SettingsPage {
     key_error: Option<String>,
     picked_folder: Option<Receiver<Option<PathBuf>>>,
     app_tiles: AppTiles,
+    /// For choosing whose sound to record.
+    sound_tiles: AppTiles,
     is_opening: bool,
     sound_devices: SoundDevices,
 }
@@ -53,6 +58,7 @@ impl SettingsPage {
             key_error: None,
             picked_folder: None,
             app_tiles: AppTiles::default(),
+            sound_tiles: AppTiles::default(),
             is_opening: false,
             sound_devices: SoundDevices::default(),
         }
@@ -213,7 +219,22 @@ impl SettingsPage {
             row(ui, "System sound", |ui| {
                 ui.checkbox(&mut self.draft.audio.system, "Record what you hear");
             });
-            if self.draft.audio.system {
+            let audio = &mut self.draft.audio;
+            if audio.system {
+                row(ui, "Whose sound", |ui| {
+                    let chosen = &mut audio.only_chosen_apps;
+                    choice(ui, "Whose sound", chosen, &[false, true], |only| {
+                        let text = if *only {
+                            "Only chosen apps"
+                        } else {
+                            "Every app"
+                        };
+                        text.into()
+                    });
+                });
+            }
+            // Apps are heard whichever device they play on.
+            if audio.system && !audio.only_chosen_apps && audio.voice_app.is_none() {
                 row(ui, "Listen to", |ui| {
                     let chosen = &mut self.draft.audio.system_device;
                     self.sound_devices.menu(ui, AudioSource::System, chosen);
@@ -229,7 +250,37 @@ impl SettingsPage {
                     self.sound_devices.menu(ui, AudioSource::Microphone, chosen);
                 });
             }
+            row(ui, "Voice chat", |ui| {
+                let voice_app = &mut self.draft.audio.voice_app;
+                let mut is_apart = voice_app.is_some();
+                let hint = "Records the people you talk to separately from the other sounds, so that they can be turned down or left out later";
+                if ui
+                    .checkbox(&mut is_apart, "Keep it on its own track")
+                    .on_hover_text(hint)
+                    .changed()
+                {
+                    *voice_app = is_apart.then(|| VOICE_APP.to_owned());
+                }
+                if let Some(app) = voice_app {
+                    let mut names = self.sound_tiles.names(controller);
+                    names.retain(|n| Apps::is_name(n));
+                    for name in [VOICE_APP, app.as_str()] {
+                        if !names.iter().any(|n| n == name) {
+                            names.push(name.to_owned());
+                        }
+                    }
+                    names.sort_by_cached_key(|n| n.to_lowercase());
+                    choice(ui, "Voice chat app", app, &names, |n| shorten(n, 30));
+                }
+            });
         });
+        if self.draft.audio.system && self.draft.audio.only_chosen_apps {
+            let list = &mut self.draft.audio.chosen_apps;
+            let text = "Tick the apps to hear. Everything else, such as music and notifications, stays out of your clips.";
+            ui.push_id("sound", |ui| {
+                self.sound_tiles.tick(ui, controller, list, text);
+            });
+        }
 
         section(ui, "Clips", |ui| {
             row(ui, "Folder", |ui| {

@@ -44,23 +44,45 @@ pub struct AppTiles {
 }
 
 impl AppTiles {
+    /// For choosing when to record.
     pub fn show(&mut self, ui: &mut Ui, controller: &Controller, apps: &mut Apps) {
-        let (is_only, list) = match apps.mode {
+        let (list, text) = match apps.mode {
             AppMode::Always => return,
-            AppMode::Only => (true, &mut apps.only),
-            AppMode::Except => (false, &mut apps.except),
+            AppMode::Only => (
+                &mut apps.only,
+                "Tick the apps to record. Recording starts when you open one, shows only its window, and pauses when you close it.",
+            ),
+            AppMode::Except => (
+                &mut apps.except,
+                "Tick the apps that stop recording. It pauses while one is open, which finishes a recording, and starts afresh when you close it.",
+            ),
         };
+        self.tick(ui, controller, list, text);
+    }
+
+    /// Names of the applications that have been seen.
+    pub fn names(&mut self, controller: &Controller) -> Vec<String> {
+        self.look(controller);
+        self.choices.iter().map(|c| c.name.clone()).collect()
+    }
+
+    fn look(&mut self, controller: &Controller) {
         if self.looked.is_none_or(|t| t.elapsed() >= REFRESH) {
             self.choices = controller.app_choices();
             self.looked = Some(Instant::now());
         }
-        self.load_icons(ui.ctx());
+    }
 
-        let text = if is_only {
-            "Tick the apps to record. Recording starts when you open one, shows only its window, and pauses when you close it."
-        } else {
-            "Tick the apps that stop recording. It pauses while one is open, which finishes a recording, and starts afresh when you close it."
-        };
+    /// Shows the tiles below `text`, which says what a tick means.
+    pub fn tick(
+        &mut self,
+        ui: &mut Ui,
+        controller: &Controller,
+        list: &mut Vec<String>,
+        text: &str,
+    ) {
+        self.look(controller);
+        self.load_icons(ui.ctx());
         ui.add(Label::new(text).wrap());
         ui.add_space(8.0);
 

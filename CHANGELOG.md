@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record the sound of chosen apps only, so music and notifications stay out of clips
+- Keep voice chat, such as Discord, on a track of its own
 - Fixed: text copied from other programs, such as a Discord webhook URL, could not be
   pasted, and links copied in Slipstream could not be pasted elsewhere
 

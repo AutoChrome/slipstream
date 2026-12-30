@@ -125,9 +125,17 @@ fn clips_have_sound_for_their_whole_length() {
     // Without the microphone, its track leaves the buffer once it is too old.
     settings.audio.microphone = false;
     settings.video.fps = 30;
-    replay.configure(settings);
+    replay.configure(settings.clone());
     std::thread::sleep(Duration::from_secs(3));
     check(&save("system only"), 1);
+
+    // Calls have a track even while nobody is in one.
+    settings.audio.voice_app = Some("No such app".into());
+    settings.video.fps = 60;
+    replay.configure(settings);
+    std::thread::sleep(Duration::from_secs(3));
+    check(&save("with calls"), 2);
+    assert!(replay.status().audio_problems.is_empty());
     assert_eq!(replay.status().state, State::Recording);
     replay.stop();
 }

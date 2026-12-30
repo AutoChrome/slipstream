@@ -32,7 +32,7 @@ fn ring(secs: i64, max_bytes: u64) -> GopRing {
     })
 }
 
-/// Feeds `secs` of 60 fps video with 1 s GOPs plus both audio tracks.
+/// Feeds `secs` of 60 fps video with 1 s GOPs plus every audio track.
 fn fill(r: &mut GopRing, secs: i64, frame_len: usize) {
     let mut a = 0;
     for n in 0..secs * 60 {
@@ -40,6 +40,7 @@ fn fill(r: &mut GopRing, secs: i64, frame_len: usize) {
         while Ticks::from_units(a * 1024, 48_000) < Ticks((n + 1) * FRAME) {
             r.push(audio(TrackId::SystemAudio, a)).unwrap();
             r.push(audio(TrackId::Microphone, a)).unwrap();
+            r.push(audio(TrackId::VoiceChat, a)).unwrap();
             a += 1;
         }
     }
@@ -52,6 +53,7 @@ fn check(r: &GopRing) {
         .flat_map(|g| &g.frames)
         .chain(&r.system)
         .chain(&r.microphone)
+        .chain(&r.voice)
         .map(|p| p.data.len() as u64)
         .sum();
     assert_eq!(held, r.bytes());
@@ -119,7 +121,7 @@ fn snapshot_starts_on_idr_and_ends_at_the_hotkey() {
         len >= Ticks::from_secs(5) && len < Ticks::from_secs(6),
         "{len:?}"
     );
-    for a in [&s.system, &s.microphone] {
+    for a in [&s.system, &s.microphone, &s.voice] {
         // One frame before the one that covers `start`, for decoder priming.
         assert!(a[1].pts <= s.start);
         assert!(s.start - a[0].pts <= AUDIO_PREROLL + a[0].duration);

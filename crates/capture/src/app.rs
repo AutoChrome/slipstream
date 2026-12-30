@@ -92,35 +92,45 @@ impl AppNames {
         self.of(HWND(window.0 as *mut _))
     }
 
+    /// What the program in this file calls itself.
+    pub(crate) fn of_program(&mut self, path: &Path) -> Option<String> {
+        let known = self.0.entry(path.to_owned());
+        known.or_insert_with(|| name_of(path)).clone()
+    }
+
     fn of(&mut self, window: HWND) -> Option<String> {
         self.look_up(window)?.1
     }
 
     fn look_up(&mut self, window: HWND) -> Option<(PathBuf, Option<String>)> {
         let path = program(window)?;
-        if !self.0.contains_key(&path) {
-            let name = name_of(&path);
-            self.0.insert(path.clone(), name);
-        }
-        let name = self.0.get(&path).cloned().flatten();
+        let name = self.of_program(&path);
         Some((path, name))
     }
 }
 
 /// The program that a window belongs to.
 fn program(window: HWND) -> Option<PathBuf> {
-    let mut path = [0u16; 1024];
-    let mut length = path.len() as u32;
-    // SAFETY: every call accepts a window that is null or has just closed. The
-    // buffer is writable with its size given, and the handle is closed once.
+    let mut id = 0;
+    // SAFETY: both calls accept a window that is null or has just closed, and
+    // `id` is writable.
     unsafe {
         // Apps from the Store sit inside a window of Windows itself.
         let inner = FindWindowExW(Some(window), None, w!("Windows.UI.Core.CoreWindow"), None);
-        let mut id = 0;
         GetWindowThreadProcessId(inner.unwrap_or(window), Some(&mut id));
-        if id == 0 || id == std::process::id() {
-            return None;
-        }
+    }
+    if id == 0 || id == std::process::id() {
+        return None;
+    }
+    program_of(id)
+}
+
+pub(crate) fn program_of(id: u32) -> Option<PathBuf> {
+    let mut path = [0u16; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: the process may have ended, which is an error. The buffer is
+    // writable with its size given, and the handle is closed once.
+    unsafe {
         // This right is given even for games that guard against cheating.
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
         let path = PWSTR(path.as_mut_ptr());

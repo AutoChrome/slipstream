@@ -56,11 +56,11 @@ impl SoundDevices {
     pub fn menu(&self, ui: &mut Ui, source: AudioSource, chosen: &mut Option<AudioDevice>) {
         let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
         let list = found.as_ref().map(|f| match source {
-            AudioSource::System => f.speakers.as_slice(),
+            AudioSource::System | AudioSource::VoiceChat => f.speakers.as_slice(),
             AudioSource::Microphone => f.microphones.as_slice(),
         });
         let label = match source {
-            AudioSource::System => "System sound device",
+            AudioSource::System | AudioSource::VoiceChat => "System sound device",
             AudioSource::Microphone => "Microphone device",
         };
         let used = chosen.as_ref().map(|c| list.and_then(|l| pick(l, c)));

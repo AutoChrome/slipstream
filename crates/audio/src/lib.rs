@@ -3,13 +3,14 @@
 
 mod aac;
 mod devices;
+mod process;
 mod recorder;
 mod timeline;
 mod wasapi;
 
 pub use aac::AacEncoder;
 pub use devices::{devices, pick};
-pub use recorder::{AudioEvent, AudioRecorder};
+pub use recorder::{AudioEvent, AudioRecorder, Listen, Processes};
 pub use timeline::Timeline;
 pub use wasapi::AudioSource;
 

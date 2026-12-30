@@ -25,6 +25,8 @@ pub struct Timeline {
     start: Ticks,
     written: i64,
     error: f64,
+    /// So whatever comes next can begin exactly where it should.
+    ends_silent: bool,
 }
 
 impl Timeline {
@@ -34,6 +36,7 @@ impl Timeline {
             start,
             written: 0,
             error: 0.0,
+            ends_silent: true,
         }
     }
 
@@ -42,12 +45,20 @@ impl Timeline {
         self.start + Ticks::from_units(self.written, SAMPLE_RATE)
     }
 
+    /// Counts samples that were added elsewhere.
+    pub(crate) fn advance(&mut self, samples: usize) {
+        self.written += (samples / CHANNELS) as i64;
+    }
+
     /// Adds sound first heard at `time`. Appends to `out`.
     pub fn push(&mut self, time: Ticks, mut samples: &[i16], out: &mut Vec<i16>) {
         let ahead = (time - self.start).to_units(SAMPLE_RATE) - self.written;
-        if ahead > JUMP {
+        // Steering is for sound that is already playing. It takes seconds, and
+        // dulls the highest notes a little.
+        let jump = if self.ends_silent { 0 } else { JUMP };
+        if ahead > jump {
             self.silence(ahead, out);
-        } else if ahead < -JUMP {
+        } else if ahead < -jump {
             let repeated = usize::try_from(-ahead).unwrap_or(0) * CHANNELS;
             samples = samples.get(repeated..).unwrap_or(&[]);
             self.error = 0.0;
@@ -56,6 +67,7 @@ impl Timeline {
         }
 
         let frames = samples.len() / CHANNELS;
+        self.ends_silent &= frames == 0;
         if self.error.abs() > DRIFT && frames >= SHORTEST_ADJUSTED {
             // One frame in several hundred is a change of pitch far too small
             // to hear, and corrects any real sound card many times over.
@@ -82,6 +94,7 @@ impl Timeline {
         out.resize(out.len() + frames as usize * CHANNELS, 0);
         self.written += frames;
         self.error = 0.0;
+        self.ends_silent = true;
     }
 }
 
@@ -147,6 +160,20 @@ mod tests {
         assert_eq!(out.len(), 10_000 * CHANNELS);
         line.push(at(7_900), &sound(4_800), &mut out);
         assert_eq!(out.len(), 12_700 * CHANNELS);
+    }
+
+    #[test]
+    fn sound_starts_exactly_in_place() {
+        for late in [-300, 300] {
+            let mut line = Timeline::new(START);
+            let mut out = vec![];
+            for n in 0..50 {
+                line.push(at(late + n * 480), &sound(480), &mut out);
+            }
+            assert_eq!(line.end(), at(late + 50 * 480));
+            let silent = out.iter().filter(|s| **s == 0).count();
+            assert_eq!(silent as i64, late.max(0) * CHANNELS as i64);
+        }
     }
 
     /// Half an hour on a sound card with a bad clock and uneven timestamps.

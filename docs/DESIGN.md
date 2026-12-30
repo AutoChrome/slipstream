@@ -68,6 +68,12 @@ cannot accumulate.
   has it, as USB devices get another ID in another port. While it is not connected the
   track is silent. No other device takes its place, as that might hear something private.
 - Sound runs exactly while video does, and carries on when video restarts.
+- Single apps are heard through Windows' process loopback, whichever device they
+  play on. `capture` finds their processes by name once a second, also those
+  without a window. Each has its own clock, and they are added up.
+- Voice chat has a third track. System sound then is everything except that app.
+  Windows can leave out only one process with its children, so only one app can
+  be chosen. Without it, Slipstream leaves out itself, to keep listening the same way.
 - A Bluetooth headset switches to call quality while its microphone is in use.
   That is a limit of Bluetooth. Turning the microphone off avoids it.
 

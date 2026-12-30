@@ -20,7 +20,7 @@ fn enumerator() -> Result<IMMDeviceEnumerator> {
 
 fn flow(source: AudioSource) -> EDataFlow {
     match source {
-        AudioSource::System => eRender,
+        AudioSource::System | AudioSource::VoiceChat => eRender,
         AudioSource::Microphone => eCapture,
     }
 }
@@ -70,7 +70,8 @@ pub(crate) fn chosen_device(source: AudioSource, wanted: &AudioDevice) -> Result
 }
 
 fn describe(device: &IMMDevice) -> Result<AudioDevice> {
-    // SAFETY: the value is cleared once, after its text has been copied.
+    // SAFETY: the value is cleared after its text has been copied. Clearing it
+    // again when it is dropped does nothing.
     let name = unsafe {
         let store = device.OpenPropertyStore(STGM_READ)?;
         let mut value = store.GetValue(&PKEY_Device_FriendlyName)?;

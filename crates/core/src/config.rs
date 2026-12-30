@@ -85,11 +85,25 @@ pub struct Audio {
     /// `None` follows the default device of Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_device: Option<AudioDevice>,
+    /// Record only `chosen_apps`, whichever device they play on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub only_chosen_apps: bool,
+    /// Names, which only have to be close. See [`app_name::compare`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chosen_apps: Vec<String>,
+    /// The application for calls. It is recorded on a track of its own, and
+    /// left out of the system sound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_app: Option<String>,
     pub microphone: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub microphone_device: Option<AudioDevice>,
     /// Per track.
     pub bitrate_kbps: u32,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Speakers, headphones or a microphone.
@@ -226,6 +240,9 @@ impl Default for Audio {
         Self {
             system: true,
             system_device: None,
+            only_chosen_apps: false,
+            chosen_apps: vec![],
+            voice_app: None,
             microphone: true,
             microphone_device: None,
             bitrate_kbps: 160,
@@ -364,7 +381,10 @@ impl Config {
         if output::sanitise_stem(&self.output.name_prefix) != self.output.name_prefix {
             return Err(ConfigError::NamePrefix);
         }
-        for list in [&self.apps.only, &self.apps.except] {
+        if !self.audio.voice_app.iter().all(|n| Apps::is_name(n)) {
+            return Err(ConfigError::Apps);
+        }
+        for list in [&self.apps.only, &self.apps.except, &self.audio.chosen_apps] {
             if list.len() > MAX_APPS || !list.iter().all(|n| Apps::is_name(n)) {
                 return Err(ConfigError::Apps);
             }
@@ -388,7 +408,9 @@ impl Config {
     /// Expected size of a full buffer. Includes one extra second, because
     /// eviction works in whole GOPs of about that length.
     pub fn estimated_buffer_bytes(&self) -> u64 {
-        let tracks = u64::from(self.audio.system) + u64::from(self.audio.microphone);
+        let audio = &self.audio;
+        let tracks = [audio.system, audio.microphone, audio.voice_app.is_some()];
+        let tracks = tracks.into_iter().filter(|t| *t).count() as u64;
         let kbps = u64::from(self.video.bitrate_kbps) + tracks * u64::from(self.audio.bitrate_kbps);
         kbps * 1000 / 8 * (u64::from(self.buffer.seconds) + 1)
     }
@@ -478,6 +500,9 @@ mod tests {
         let path = dir.path().join("config.toml");
         let mut c = Config::default();
         assert!(!toml::to_string_pretty(&c).unwrap().contains("device"));
+        c.audio.only_chosen_apps = true;
+        c.audio.chosen_apps = vec!["RuneLite".into()];
+        c.audio.voice_app = Some("Discord".into());
         c.audio.microphone_device = Some(AudioDevice {
             id: "{0.0.1.00000000}.{6f}".into(),
             name: "Mikrofon \"Büro\" (2- USB)".into(),

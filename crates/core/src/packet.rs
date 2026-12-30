@@ -7,6 +7,8 @@ pub enum TrackId {
     Video,
     SystemAudio,
     Microphone,
+    /// People in a call, if they are kept apart from the other sounds.
+    VoiceChat,
 }
 
 /// One encoded frame.

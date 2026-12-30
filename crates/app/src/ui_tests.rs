@@ -597,7 +597,6 @@ fn library_items_are_dropped_in_and_shared() {
     let field = harness.get_all_by_role(Role::PasswordInput).next().unwrap();
     field.focus();
     harness.run_steps(2);
-    let field = harness.get_all_by_role(Role::PasswordInput).next().unwrap();
     // As if copied from Discord, with the line break that often comes along.
     let copied = format!("{}\n", webhook(0).address());
     harness.event(egui::Event::Paste(copied));
@@ -751,6 +750,39 @@ fn sound_devices_can_be_chosen() {
     let saved = Config::load(&setup.config).unwrap();
     assert_eq!(saved.audio.system_device.as_ref(), speakers.first());
     assert_eq!(saved.audio.microphone_device, None);
+
+    // Calls on their own track, and only the sound of one app.
+    let option = |harness: &mut Harness<'_>, name: &str| {
+        harness.get_by_label(name).scroll_to_me();
+        harness.run_steps(8);
+        click(harness, name);
+    };
+    option(&mut harness, "Keep it on its own track");
+    harness.get_by_role_and_label(Role::ComboBox, "Voice chat app");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::ComboBox, "System sound device")
+            .is_none()
+    );
+    menu(&mut harness, "Whose sound");
+    click(&mut harness, "Only chosen apps");
+    let first = |harness: &Harness<'_>, act: &dyn Fn(egui_kittest::Node<'_>)| {
+        act(harness.get_all_by_role(Role::TextInput).next().unwrap());
+    };
+    first(&harness, &|field| field.scroll_to_me());
+    harness.run_steps(8);
+    first(&harness, &|field| field.focus());
+    harness.run_steps(2);
+    first(&harness, &|field| field.type_text("My Game"));
+    harness.run_steps(2);
+    click(&mut harness, "Add by name");
+    settle(&mut harness, 300);
+    picture(&mut harness, "sound-apps.png");
+    click(&mut harness, "Apply changes");
+    let audio = Config::load(&setup.config).unwrap().audio;
+    assert_eq!(audio.voice_app.as_deref(), Some("Discord"));
+    assert!(audio.only_chosen_apps);
+    assert_eq!(audio.chosen_apps, ["My Game"]);
     assert_eq!(controller.status().state, State::Paused);
     drop(harness);
     controller.stop();

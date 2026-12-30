@@ -12,15 +12,18 @@ use windows::Win32::Media::Audio::{
     WAVEFORMATEX,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
 use windows::core::{Error, HRESULT, Result};
 
 use crate::devices::{chosen_device, default_device, id_of};
+use crate::process::listen_to;
 use crate::{CHANNELS, SAMPLE_RATE};
 
 /// Sound Windows holds for us if this thread is late. Long, because a game may
 /// be using every core.
 const BUFFER: Ticks = Ticks::from_millis(500);
+/// Applications heard at once. Windows can wait for 64.
+pub(crate) const MAX_PARTS: usize = 32;
 /// A timestamp further than this from the present is a driver error.
 const PLAUSIBLE: Ticks = Ticks::from_secs(2);
 
@@ -29,6 +32,19 @@ pub enum AudioSource {
     /// Everything the speakers or headphones play.
     System,
     Microphone,
+    /// The application used for calls.
+    VoiceChat,
+}
+
+/// One thing to hear. A source can consist of several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// The chosen or default device.
+    Device,
+    /// A process and those it has started.
+    Process(u32),
+    /// Everything but those.
+    AllExcept(u32),
 }
 
 impl AudioSource {
@@ -36,14 +52,24 @@ impl AudioSource {
         match self {
             Self::System => TrackId::SystemAudio,
             Self::Microphone => TrackId::Microphone,
+            Self::VoiceChat => TrackId::VoiceChat,
         }
+    }
+
+    /// Explains why applications cannot be heard on their own.
+    pub(crate) fn explain_app(self, error: &Error) -> String {
+        let what = match self {
+            Self::VoiceChat => "Voice chat",
+            _ => "The sound of single apps",
+        };
+        format!("{what} cannot be recorded. {error}.")
     }
 
     /// Explains a failure to the user.
     pub(crate) fn explain(self, wanted: Option<&AudioDevice>, error: &Error) -> String {
         let device = match (self, wanted) {
             (_, Some(wanted)) => &wanted.name,
-            (Self::System, None) => "speakers or headphones",
+            (Self::System | Self::VoiceChat, None) => "speakers or headphones",
             (Self::Microphone, None) => "microphone",
         };
         let code = error.code();
@@ -68,7 +94,8 @@ pub(crate) struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     event: Event,
-    device: String,
+    /// `None` if it hears applications.
+    device: Option<String>,
 }
 
 struct Event(HANDLE);
@@ -82,11 +109,20 @@ impl Drop for Event {
 
 impl Stream {
     /// Opens the wanted device, or whichever is the default now, and starts
-    /// recording it.
-    pub fn open(source: AudioSource, wanted: Option<&AudioDevice>) -> Result<Self> {
-        let device = match wanted {
-            Some(wanted) => chosen_device(source, wanted)?,
-            None => default_device(source)?,
+    /// recording it. Applications are heard whichever device they use.
+    pub fn open(source: AudioSource, part: Part, wanted: Option<&AudioDevice>) -> Result<Self> {
+        let (client, device): (IAudioClient, _) = match part {
+            Part::Process(id) => (listen_to(id, true)?, None),
+            Part::AllExcept(id) => (listen_to(id, false)?, None),
+            Part::Device => {
+                let device = match wanted {
+                    Some(wanted) => chosen_device(source, wanted)?,
+                    None => default_device(source)?,
+                };
+                // SAFETY: only constants are passed.
+                let client = unsafe { device.Activate(CLSCTX_ALL, None)? };
+                (client, Some(id_of(&device)?))
+            }
         };
         let frame_bytes = CHANNELS * 2;
         let format = WAVEFORMATEX {
@@ -101,13 +137,12 @@ impl Stream {
         let mut flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
             | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
             | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        if source == AudioSource::System {
+        if source != AudioSource::Microphone {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
         // SAFETY: `format` outlives the call that reads it. The event outlives
         // the client, because `drop` stops the client before fields go.
         unsafe {
-            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER.0, 0, &format, None)?;
             let event = Event(CreateEventW(None, false, false, None)?);
             client.SetEventHandle(event.0)?;
@@ -117,7 +152,7 @@ impl Stream {
                 client,
                 capture,
                 event,
-                device: id_of(&device)?,
+                device,
             })
         }
     }
@@ -125,15 +160,19 @@ impl Stream {
     /// Whether the user has since chosen another default device. Only matters
     /// while following the default.
     pub fn is_outdated(&self, source: AudioSource) -> bool {
-        default_device(source)
-            .and_then(|d| id_of(&d))
-            .is_ok_and(|id| id != self.device)
+        self.device.as_ref().is_some_and(|device| {
+            let default = default_device(source).and_then(|d| id_of(&d));
+            default.is_ok_and(|id| id != *device)
+        })
     }
 
-    /// Sleeps until there is sound, or the time is up.
-    pub fn wait(&self, milliseconds: u32) {
-        // SAFETY: the event is open for as long as `self` exists.
-        unsafe { WaitForSingleObject(self.event.0, milliseconds) };
+    /// Sleeps until there is sound in one of them, or the time is up. There may
+    /// be [`MAX_PARTS`] at most, and not none.
+    pub fn wait<'a>(streams: impl Iterator<Item = &'a Self>, milliseconds: u32) {
+        let events: Vec<_> = streams.map(|s| s.event.0).collect();
+        // SAFETY: the events are open for as long as the streams, which are
+        // borrowed until this returns.
+        unsafe { WaitForMultipleObjects(&events, false, milliseconds) };
     }
 
     /// Passes on all waiting sound, with the time each chunk was heard.

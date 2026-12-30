@@ -91,6 +91,7 @@ pub struct GopRing {
     gops: VecDeque<Gop>,
     system: VecDeque<Stored>,
     microphone: VecDeque<Stored>,
+    voice: VecDeque<Stored>,
     bytes: u64,
     resident: Arc<AtomicU64>,
     byte_limited: bool,
@@ -106,6 +107,7 @@ pub struct Snapshot {
     /// Starts slightly before `start`; the muxer trims it with an edit list.
     pub system: Vec<Stored>,
     pub microphone: Vec<Stored>,
+    pub voice: Vec<Stored>,
 }
 
 impl GopRing {
@@ -115,6 +117,7 @@ impl GopRing {
             gops: VecDeque::new(),
             system: VecDeque::new(),
             microphone: VecDeque::new(),
+            voice: VecDeque::new(),
             bytes: 0,
             resident: Arc::default(),
             byte_limited: false,
@@ -130,6 +133,7 @@ impl GopRing {
             TrackId::Video => self.gops.back().and_then(|g| g.frames.last()),
             TrackId::SystemAudio => self.system.back(),
             TrackId::Microphone => self.microphone.back(),
+            TrackId::VoiceChat => self.voice.back(),
         };
         if newest.is_some_and(|n| packet.pts <= n.pts) {
             return Err(PushError::OutOfOrder);
@@ -161,6 +165,7 @@ impl GopRing {
             }
             TrackId::SystemAudio => self.system.push_back(stored),
             TrackId::Microphone => self.microphone.push_back(stored),
+            TrackId::VoiceChat => self.voice.push_back(stored),
         }
         self.evict();
         Ok(Some(shared))
@@ -194,7 +199,7 @@ impl GopRing {
 
     fn trim_audio(&mut self) {
         let video_start = self.gops.front().map(Gop::start);
-        for queue in [&mut self.system, &mut self.microphone] {
+        for queue in [&mut self.system, &mut self.microphone, &mut self.voice] {
             let Some(newest) = queue.back().map(|p| p.pts) else {
                 continue;
             };
@@ -252,6 +257,7 @@ impl GopRing {
             end: until,
             system: audio(&self.system),
             microphone: audio(&self.microphone),
+            voice: audio(&self.voice),
             video,
         })
     }
@@ -263,6 +269,7 @@ impl GopRing {
             TrackId::Video => return self.video_end(),
             TrackId::SystemAudio => self.system.back()?,
             TrackId::Microphone => self.microphone.back()?,
+            TrackId::VoiceChat => self.voice.back()?,
         };
         Some(last.pts + last.duration)
     }
@@ -319,6 +326,7 @@ impl GopRing {
         self.gops.clear();
         self.system.clear();
         self.microphone.clear();
+        self.voice.clear();
         self.bytes = 0;
         self.byte_limited = false;
     }
