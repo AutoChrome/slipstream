@@ -6,7 +6,7 @@ last minutes of your screen in memory, and saves them when you press a shortcut.
 Your recordings stay on your PC unless you share one. Slipstream has no telemetry and
 no account. It goes online for two things: asking GitHub once a day whether there is a
 new version, which you can turn off in Settings, and sending a clip when you press the
-button for it.
+button for it. The [privacy policy](PRIVACY.md) has the details.
 
 ## Sharing
 
