@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Post a clip to several Discord channels at once. They are listed by server, and the
+  ones you used last are ticked
+- Every Discord channel has its own size limit, so a boosted server gets better quality
+- Discord channels can be renamed
+
 ## 0.2.0
 
 - Share clips and exports to Discord, YouTube and TikTok

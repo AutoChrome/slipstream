@@ -191,6 +191,10 @@ signs, tags, pushes and publishes. With `--dry-run` it publishes nothing.
 - Discord: a multipart request to a webhook. Only addresses of Discord's own webhooks
   are accepted, and mentions are off. If a clip is over the limit (20, 50 or 100 MB)
   or not H.264, `editor::plan` works out a size, rate and quality that fit.
+- A clip goes to the ticked Discord channels one after the other, those with the highest
+  limit first. A copy is only made again if the last one is too large for the next
+  channel. If one fails, the others still get the clip, and only the failed ones are
+  tried again, so nothing is posted twice.
 - YouTube: OAuth with PKCE through the user's browser and a temporary address on
   127.0.0.1, asking only for `youtube.upload`. Uploads are resumable, in pieces of
   16 MB. The user registers the app with Google, because an ID shared by everybody

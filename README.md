@@ -12,8 +12,8 @@ button for it.
 
 The Share button on a clip, or after an export, offers:
 
-- **Discord:** posts to a channel through a webhook that you create there. Clips over
-  the size limit are posted as a smaller copy.
+- **Discord:** posts to one or more channels, on any of your servers, through webhooks
+  that you create there. Clips over a server's size limit are posted as a smaller copy.
 - **YouTube:** opens the upload page with the file at hand. With an app of your own,
   registered with Google, Slipstream uploads directly.
 - **TikTok:** opens the upload page with the file at hand. TikTok lets only approved

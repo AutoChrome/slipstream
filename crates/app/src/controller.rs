@@ -623,6 +623,11 @@ impl Controller {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn pretend_shared(&self, outcome: Outcome) {
+        *lock(&self.0.sharing) = Some(Sharing::pretend(outcome));
+    }
+
     fn share_changed(&self) {
         let progress = self.share_progress();
         match progress.and_then(|p| p.result.filter(|_| !p.is_cancelled)) {
@@ -633,6 +638,16 @@ impl Controller {
             }
             Some(Ok(Outcome::Published(text, _))) => {
                 self.notify_if_unseen("Clip shared", &text, false);
+            }
+            Some(Ok(Outcome::Posted(deliveries))) => {
+                let all = deliveries.len();
+                let posted = deliveries.iter().filter(|d| d.result.is_ok()).count();
+                if posted == all {
+                    self.notify_if_unseen("Clip shared", "Posted to Discord", false);
+                } else {
+                    let text = format!("Posted to {posted} of {all} Discord channels");
+                    self.notify_if_unseen("Clip only partly shared", &text, true);
+                }
             }
             Some(Err(reason)) => self.notify_if_unseen("Clip not shared", &reason, true),
             _ => {}

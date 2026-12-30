@@ -19,12 +19,26 @@ use slipstream_win::MediaRuntime;
 /// Encoders sometimes miss the size they were asked for.
 const TRIES: usize = 3;
 
+/// A Discord channel to post to.
+#[derive(Clone)]
+pub struct Target {
+    pub webhook: Webhook,
+    pub name: String,
+    pub limit_mb: u32,
+}
+
+/// What became of a post to one channel.
+#[derive(Clone)]
+pub struct Delivery {
+    pub target: Target,
+    pub result: Result<(), String>,
+}
+
 #[derive(Clone)]
 pub enum Task {
     Discord {
-        webhook: Webhook,
+        targets: Vec<Target>,
         message: String,
-        limit_mb: u32,
     },
     YouTube {
         account: Account,
@@ -65,13 +79,15 @@ impl Site {
 pub enum Outcome {
     /// Text about it, and where it can be seen.
     Published(String, Option<String>),
+    /// At least one channel has it.
+    Posted(Vec<Delivery>),
     Handed(Site, PathBuf),
     Connected(Account),
 }
 
 #[derive(Clone, Default)]
 pub struct Progress {
-    pub stage: &'static str,
+    pub stage: String,
     /// From 0 to 1, if known.
     pub done: Option<f32>,
     pub result: Option<Result<Outcome, String>>,
@@ -130,6 +146,20 @@ impl Sharing {
         })
     }
 
+    /// Has ended like this, without doing anything.
+    #[cfg(test)]
+    pub fn pretend(outcome: Outcome) -> Self {
+        let progress = Progress {
+            result: Some(Ok(outcome)),
+            ..Progress::default()
+        };
+        Self {
+            progress: Arc::new(Mutex::new(progress)),
+            cancel: Arc::default(),
+            thread: None,
+        }
+    }
+
     pub fn progress(&self) -> Progress {
         lock(&self.progress).clone()
     }
@@ -185,17 +215,14 @@ impl Work {
                 let account = youtube::connect(&client_id, &client_secret, page, &is_cancelled)?;
                 Ok(Outcome::Connected(account))
             }
-            Task::Discord {
-                webhook,
-                message,
-                limit_mb,
-            } => {
-                let most = u64::from(limit_mb) << 20;
-                let ready = self.prepare(file, Some(most), true, &self.folders.temporary)?;
-                discord::post(&webhook, &message, &ready, |done| {
-                    self.report("Uploading to Discord", Some(done))
-                })?;
-                Ok(Outcome::Published("Posted to Discord".into(), None))
+            Task::Discord { targets, message } => {
+                let prepare = |limit_mb: u32| {
+                    let folder = self.folders.temporary.join(limit_mb.to_string());
+                    self.prepare(file, Some(u64::from(limit_mb) << 20), true, &folder)
+                };
+                self.post_to_all(targets, prepare, |target, file, progress| {
+                    discord::post(&target.webhook, &message, file, progress)
+                })
             }
             Task::YouTube { account, details } => {
                 let ready = self.prepare(file, None, false, &self.folders.temporary)?;
@@ -220,7 +247,80 @@ impl Work {
         }
     }
 
-    fn report(&self, stage: &'static str, done: Option<f32>) -> ControlFlow<()> {
+    /// One channel after the other. A problem with one does not keep the clip
+    /// from the rest. Fails if none of them got it.
+    fn post_to_all(
+        &self,
+        mut targets: Vec<Target>,
+        prepare: impl Fn(u32) -> Result<PathBuf, Problem>,
+        post: impl Fn(
+            &Target,
+            &Path,
+            &mut dyn FnMut(f32) -> ControlFlow<()>,
+        ) -> Result<(), PublishError>,
+    ) -> Result<Outcome, Problem> {
+        // The best quality first, as a file for a strict server also suits the
+        // others, but should not have to do for them.
+        targets.sort_by_key(|t| std::cmp::Reverse(t.limit_mb));
+        let count = targets.len();
+        let mut ready: Option<(u32, Result<PathBuf, String>)> = None;
+        let mut deliveries: Vec<Delivery> = vec![];
+        let mut is_cancelled = false;
+        for (n, target) in targets.into_iter().enumerate() {
+            let most = u64::from(target.limit_mb) << 20;
+            let fits = ready.as_ref().is_some_and(|(limit, file)| match file {
+                Ok(file) => std::fs::metadata(file).is_ok_and(|m| m.len() <= most),
+                Err(_) => *limit == target.limit_mb,
+            });
+            if !fits && !is_cancelled {
+                let file = match prepare(target.limit_mb) {
+                    Err(Problem(PublishError::Cancelled)) => {
+                        is_cancelled = true;
+                        Err(String::new())
+                    }
+                    file => file.map_err(|e| e.0.to_string()),
+                };
+                ready = Some((target.limit_mb, file));
+            }
+            let result = match &ready {
+                _ if is_cancelled => Err("stopped before it was posted".into()),
+                Some((_, Ok(file))) => {
+                    let stage = match count {
+                        1 => format!("Uploading to {}", target.name),
+                        _ => format!("Uploading to {} ({} of {count})", target.name, n + 1),
+                    };
+                    let mut progress = |done| self.report(&stage, Some(done));
+                    match post(&target, file, &mut progress) {
+                        Err(PublishError::Cancelled) => {
+                            is_cancelled = true;
+                            Err("stopped before it was posted".into())
+                        }
+                        result => result.map_err(|e| e.to_string()),
+                    }
+                }
+                Some((_, Err(reason))) => Err(reason.clone()),
+                None => Err("the clip could not be prepared".into()),
+            };
+            deliveries.push(Delivery { target, result });
+        }
+        if deliveries.iter().any(|d| d.result.is_ok()) {
+            return Ok(Outcome::Posted(deliveries));
+        }
+        if is_cancelled {
+            return Err(Problem(PublishError::Cancelled));
+        }
+        let mut reasons: Vec<String> = vec![];
+        for Delivery { target, result } in deliveries {
+            let reason = result.err().unwrap_or_default();
+            reasons.push(match count {
+                1 => reason,
+                _ => format!("{}: {reason}", target.name),
+            });
+        }
+        Err(reasons.join("\n").into())
+    }
+
+    fn report(&self, stage: &str, done: Option<f32>) -> ControlFlow<()> {
         if self.cancel.load(Relaxed) {
             return ControlFlow::Break(());
         }
@@ -228,7 +328,7 @@ impl Work {
         let before = progress.done.unwrap_or(-1.0);
         let has_moved = (done.unwrap_or(-1.0) - before).abs() > 0.004;
         if progress.stage != stage || has_moved {
-            (progress.stage, progress.done) = (stage, done);
+            (progress.stage, progress.done) = (stage.into(), done);
             drop(progress);
             (self.changed)();
         }
@@ -303,6 +403,95 @@ pub fn page(address: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(name: &str, limit_mb: u32) -> Target {
+        let address = format!("https://discord.com/api/webhooks/12345/{}", "x".repeat(30));
+        Target {
+            webhook: Webhook::parse(&address).unwrap(),
+            name: name.into(),
+            limit_mb,
+        }
+    }
+
+    #[test]
+    fn a_clip_goes_to_every_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = Work {
+            progress: Arc::default(),
+            cancel: Arc::default(),
+            changed: Arc::new(|| {}),
+            folders: Folders {
+                temporary: dir.path().join("t"),
+                lasting: dir.path().join("l"),
+            },
+        };
+        let targets = || {
+            vec![
+                target("small", 20),
+                target("big", 100),
+                target("gone", 100),
+                target("same", 20),
+            ]
+        };
+        // Full quality is 30 MB, which only one kind of server takes.
+        let made = Mutex::new(vec![]);
+        let prepare = |limit: u32| {
+            made.lock().unwrap().push(limit);
+            let path = dir.path().join(limit.to_string());
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(if limit == 100 { 30 << 20 } else { 19 << 20 })
+                .unwrap();
+            Ok(path)
+        };
+        let posted = Mutex::new(vec![]);
+        let outcome = work.post_to_all(targets(), prepare, |target, file, progress| {
+            assert!(progress(1.0).is_continue());
+            if target.name == "gone" {
+                return Err(PublishError::Refused("deleted".into()));
+            }
+            let file = file.file_name().unwrap().to_string_lossy().into_owned();
+            posted.lock().unwrap().push((target.name.clone(), file));
+            Ok(())
+        });
+        let Ok(Outcome::Posted(deliveries)) = outcome else {
+            panic!("nothing was posted");
+        };
+        assert_eq!(*made.lock().unwrap(), [100, 20]);
+        let expected = [("big", "100"), ("small", "20"), ("same", "20")];
+        assert_eq!(
+            *posted.lock().unwrap(),
+            expected.map(|(a, b)| (a.to_owned(), b.to_owned()))
+        );
+        let failed: Vec<_> = deliveries.iter().filter(|d| d.result.is_err()).collect();
+        assert_eq!((failed.len(), failed[0].target.name.as_str()), (1, "gone"));
+        assert_eq!(lock(&work.progress).stage, "Uploading to same (4 of 4)");
+
+        // Stopping keeps what has been posted, and posts no more.
+        let count = Mutex::new(0);
+        let outcome = work.post_to_all(targets(), prepare, |_, _, _| {
+            *count.lock().unwrap() += 1;
+            match *count.lock().unwrap() {
+                1 => Ok(()),
+                _ => Err(PublishError::Cancelled),
+            }
+        });
+        assert_eq!(*count.lock().unwrap(), 2);
+        assert!(
+            matches!(outcome, Ok(Outcome::Posted(d)) if d.iter().filter(|d| d.result.is_ok()).count() == 1)
+        );
+
+        // If nobody got it, that is a failure with all the reasons.
+        let refuse = |_: &Target, _: &Path, _: &mut dyn FnMut(f32) -> ControlFlow<()>| {
+            Err(PublishError::Refused("no".into()))
+        };
+        let problem = work.post_to_all(targets(), prepare, refuse).err().unwrap();
+        assert_eq!(problem.0.to_string().lines().count(), 4);
+        let one = work
+            .post_to_all(vec![target("a", 20)], prepare, refuse)
+            .err()
+            .unwrap();
+        assert_eq!(one.0.to_string(), "no");
+    }
 
     /// Everything but the network.
     #[test]

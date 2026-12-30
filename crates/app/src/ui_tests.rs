@@ -575,18 +575,77 @@ fn library_items_are_dropped_in_and_shared() {
     click(&mut harness, "Add channel");
     harness.get_by_label_contains("That is not a webhook URL");
 
-    let address = format!(
-        "https://discord.com/api/webhooks/123456789/{}",
-        "x".repeat(40)
-    );
-    let webhook = slipstream_publish::discord::Webhook::parse(&address).unwrap();
-    let channel = crate::accounts::Channel::new("#clips", &webhook);
-    controller
-        .change_accounts(|a| a.channels.push(channel))
-        .unwrap();
+    // Nothing is posted in this test, as that would go to the real Discord.
+    let webhook = |n: u32| {
+        let address = format!(
+            "https://discord.com/api/webhooks/12345678{n}/{}",
+            "x".repeat(40)
+        );
+        slipstream_publish::discord::Webhook::parse(&address).unwrap()
+    };
+    let field = harness.get_all_by_role(Role::PasswordInput).next().unwrap();
+    field.focus();
+    harness.run_steps(2);
+    let field = harness.get_all_by_role(Role::PasswordInput).next().unwrap();
+    field.type_text(webhook(0).address());
+    harness.run_steps(2);
+    click(&mut harness, "Add channel");
     settle(&mut harness, 800);
+    assert!(controller.accounts().channels[0].webhook() == Some(webhook(0)));
     harness.get_by_label("Post to Discord");
+    let others = [
+        ("Raid team", "#clips", 50),
+        ("Raid team", "#highlights", 50),
+        ("Friends", "#gaming", 20),
+    ];
+    controller
+        .change_accounts(|a| {
+            for (n, (server, name, limit)) in others.into_iter().enumerate() {
+                let webhook = webhook(n as u32 + 1);
+                a.channels
+                    .push(crate::accounts::Channel::new(server, name, &webhook, limit));
+            }
+        })
+        .unwrap();
+    settle(&mut harness, 200);
+    click(&mut harness, "Channel 1");
+    harness.get_by_label("Tick at least one channel.");
+    click(&mut harness, "#clips");
+    click(&mut harness, "#gaming");
+    settle(&mut harness, 200);
+    harness.get_by_label("Post to 2 channels");
     picture(&mut harness, "share-discord.png");
+    click(&mut harness, "Tick all");
+    harness.get_by_label("Post to 4 channels");
+    click(&mut harness, "Edit Channel 1");
+    settle(&mut harness, 100);
+    picture(&mut harness, "share-edit.png");
+    click(&mut harness, "Remove channel");
+    settle(&mut harness, 200);
+    harness.get_by_label("Post to 3 channels");
+
+    // One of them has lost its webhook, and only that one is tried again.
+    let channels = controller.accounts().channels;
+    let deliveries = channels.iter().map(|c| crate::sharing::Delivery {
+        target: crate::sharing::Target {
+            webhook: c.webhook().unwrap(),
+            name: c.full_name(),
+            limit_mb: c.limit_mb,
+        },
+        result: match c.name.as_str() {
+            "#gaming" => {
+                Err("Discord does not know this webhook any more. It may have been deleted".into())
+            }
+            _ => Ok(()),
+        },
+    });
+    controller.pretend_shared(crate::sharing::Outcome::Posted(deliveries.collect()));
+    settle(&mut harness, 200);
+    harness.get_by_label("Posted to 2 of 3 channels");
+    picture(&mut harness, "share-partly.png");
+    click(&mut harness, "Try the rest again");
+    settle(&mut harness, 200);
+    harness.get_by_label("Post to Discord");
     click(&mut harness, "YouTube");
     settle(&mut harness, 200);
     picture(&mut harness, "share-youtube.png");
