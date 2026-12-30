@@ -1,0 +1,223 @@
+//! Saving and loading. A project file could come from anywhere, so everything
+//! in it is checked before use.
+
+use std::io;
+use std::path::{Component, Path, Prefix};
+
+use slipstream_core::Ticks;
+use slipstream_core::output::replace_file;
+
+use crate::{Clip, MAX_LAYERS, Project, SPEEDS, VOLUMES};
+
+const MAX_BYTES: u64 = 16 << 20;
+const MAX_CLIPS: usize = 10_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    #[error("could not read or write the project: {0}")]
+    Io(#[from] io::Error),
+    #[error("the project file is too large")]
+    TooLarge,
+    #[error("the project file is not valid: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("could not encode the project: {0}")]
+    Encode(#[from] toml::ser::Error),
+    #[error("the project file is not valid: {0}")]
+    Invalid(&'static str),
+}
+
+impl Project {
+    pub fn load(path: &Path) -> Result<Self, ProjectError> {
+        if std::fs::metadata(path)?.len() > MAX_BYTES {
+            return Err(ProjectError::TooLarge);
+        }
+        let mut project: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
+        project.repair_ids();
+        project.validate()?;
+        Ok(project)
+    }
+
+    /// Replaces the file in one step, so a crash cannot damage it.
+    pub fn save(&self, path: &Path) -> Result<(), ProjectError> {
+        self.validate()?;
+        replace_file(path, toml::to_string(self)?.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        let check = |ok: bool, reason| {
+            if ok {
+                Ok(())
+            } else {
+                Err(ProjectError::Invalid(reason))
+            }
+        };
+        let is_size = |n: u32, max| (128..=max).contains(&n) && n.is_multiple_of(2);
+        check(
+            is_size(self.width, 7680) && is_size(self.height, 7680),
+            "the frame size is out of range",
+        )?;
+        check(
+            (10..=240).contains(&self.fps),
+            "the frame rate is out of range",
+        )?;
+        check(
+            (1..=MAX_LAYERS).contains(&self.layers.len()),
+            "the number of layers is out of range",
+        )?;
+        check(
+            self.clips().count() <= MAX_CLIPS,
+            "there are too many clips",
+        )?;
+        for layer in &self.layers {
+            let mut end = Ticks::ZERO;
+            for clip in &layer.clips {
+                check_clip(clip)?;
+                // Times are stored in decimal, which may round by a fraction.
+                check(clip.start + Ticks(20) >= end, "clips overlap")?;
+                end = clip.end();
+            }
+        }
+        let mut ids: Vec<_> = self.clips().map(|c| c.id).collect();
+        ids.sort_unstable();
+        check(
+            ids.windows(2).all(|w| w[0] != w[1]),
+            "two clips share a number",
+        )
+    }
+}
+
+fn check_clip(clip: &Clip) -> Result<(), ProjectError> {
+    let is_within = |v: f32, low: f32, high: f32| (low..=high).contains(&v);
+    let l = &clip.look;
+    let c = &l.crop;
+    let media = &clip.media;
+    let problems = [
+        (!is_local(&media.path), "a source is not on a local drive"),
+        (!(SPEEDS.contains(&clip.speed)), "a speed is out of range"),
+        (
+            clip.from < Ticks::ZERO || clip.from >= clip.to || clip.start < Ticks::ZERO,
+            "a clip has no length",
+        ),
+        (
+            clip.sounds.len() != media.sounds.len() || clip.sounds.len() > 64,
+            "the sound tracks do not match",
+        ),
+        (
+            clip.sounds.iter().any(|s| !VOLUMES.contains(&s.volume)),
+            "a volume is out of range",
+        ),
+        (
+            !(is_within(l.x, -3.0, 3.0)
+                && is_within(l.y, -3.0, 3.0)
+                && is_within(l.scale, 0.01, 10.0)
+                && is_within(l.opacity, 0.0, 1.0)),
+            "a position is out of range",
+        ),
+        (
+            ![l.brightness, l.contrast, l.saturation]
+                .iter()
+                .all(|v| is_within(*v, -1.0, 1.0)),
+            "a colour setting is out of range",
+        ),
+        (
+            ![c.left, c.right, c.top, c.bottom]
+                .iter()
+                .all(|v| is_within(*v, 0.0, 0.95))
+                || c.left + c.right > 0.96
+                || c.top + c.bottom > 0.96,
+            "a crop is out of range",
+        ),
+        (
+            clip.key.is_some_and(|k| {
+                ![k.tolerance, k.softness, k.spill]
+                    .iter()
+                    .all(|v| is_within(*v, 0.0, 1.0))
+            }),
+            "a chroma key is out of range",
+        ),
+        (
+            media.picture.is_some_and(|p| {
+                !(1..=16_384).contains(&p.width) || !(1..=16_384).contains(&p.height)
+            }),
+            "a source has an impossible size",
+        ),
+    ];
+    match problems.iter().find(|(is_wrong, _)| *is_wrong) {
+        Some((_, reason)) => Err(ProjectError::Invalid(reason)),
+        None => Ok(()),
+    }
+}
+
+/// Files on network shares are refused, because Slipstream is offline-only.
+pub fn is_local(path: &Path) -> bool {
+    let mut parts = path.components();
+    let on_drive = matches!(
+        parts.next(),
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    on_drive
+        && parts.next() == Some(Component::RootDir)
+        && parts.all(|c| matches!(c, Component::Normal(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChromaKey, Media, Picture};
+
+    fn example() -> Project {
+        let mut p = Project::new(1920, 1080, 60);
+        let id = p.add(
+            Media {
+                path: "D:\\Clips\\a \"quoted\" näme.mp4".into(),
+                length: Ticks(123_456_789),
+                picture: Some(Picture {
+                    width: 1920,
+                    height: 1200,
+                    fps: 165,
+                }),
+                sounds: vec!["System audio".into()],
+            },
+            1,
+            Ticks(3_333_333),
+        );
+        p.set_speed(id, 1.7);
+        p.split(id, Ticks(33_333_333)).unwrap();
+        p.clip_mut(id).unwrap().key = Some(ChromaKey::default());
+        p
+    }
+
+    #[test]
+    fn projects_survive_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.toml");
+        let project = example();
+        project.save(&path).unwrap();
+        assert_eq!(Project::load(&path).unwrap(), project);
+    }
+
+    #[test]
+    fn dangerous_files_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.toml");
+        example().save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (from, to) in [
+            ("speed = 1.7", "speed = 0.0"),
+            ("speed = 1.7", "speed = nan"),
+            ("volume = 1.0", "volume = 1e30"),
+            ("start = 0.3333333", "start = -5.0"),
+            ("start = 0.3333333", "start = 1e300"),
+            ("width = 1920", "width = 100000"),
+            ("fps = 60", "fps = 0"),
+            ("D:\\", "\\\\server\\"),
+            ("D:\\", "D:\\..\\"),
+            ("id = 2", "id = 1"),
+        ] {
+            assert!(text.contains(from), "{from} is not in {text}");
+            std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+            assert!(Project::load(&path).is_err(), "{to} was accepted");
+        }
+    }
+}

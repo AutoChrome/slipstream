@@ -1,0 +1,329 @@
+//! Everything that can be set for the selected clip, or for the project.
+
+use eframe::egui::{Button, Label, RichText, ScrollArea, Slider, Ui, emath::Numeric};
+use slipstream_core::Ticks;
+use slipstream_project::{Clip, ClipId, Crop, Look, SPEEDS, VOLUMES};
+
+use super::Open;
+use crate::icons::{self, Icon};
+use crate::widgets::{choice, name_column};
+
+const SPEED_STEPS: [f64; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
+/// Width of the names beside the sliders.
+const NAMES: f32 = 82.0;
+const LONGEST_FADE: f64 = 5.0;
+const SIZES: [(u32, u32); 7] = [
+    (3840, 2160),
+    (2560, 1440),
+    (1920, 1080),
+    (1280, 720),
+    (1080, 1920),
+    (1080, 1350),
+    (1080, 1080),
+];
+
+/// "1.5×", as short as possible.
+pub fn times(speed: f64) -> String {
+    let text = format!("{speed:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text}×")
+}
+
+/// A labelled slider. Double-clicking its name puts it back to `normal`.
+fn slide<T: Numeric>(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    normal: T,
+    shown: impl Fn(f64) -> String + 'static,
+) -> bool {
+    let before = value.to_f64();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().slider_width = 104.0;
+        ui.spacing_mut().interact_size.x = 58.0;
+        let label = Label::new(name).sense(eframe::egui::Sense::click());
+        let label = name_column(ui, NAMES, label);
+        if label
+            .on_hover_text("Double-click to reset")
+            .double_clicked()
+        {
+            *value = normal;
+        }
+        let slider = Slider::new(value, range)
+            .custom_formatter(move |n, _| shown(n))
+            .custom_parser(|text| {
+                let end = text
+                    .find(|c: char| !"0123456789.-".contains(c))
+                    .unwrap_or(text.len());
+                text[..end].parse().ok()
+            });
+        let slider = ui.add(slider);
+        slider.widget_info(|| {
+            eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Slider, true, name)
+        });
+    });
+    value.to_f64() != before
+}
+
+fn percent(n: f64) -> String {
+    format!("{:.0}%", n * 100.0)
+}
+
+fn seconds(n: f64) -> String {
+    format!("{n:.1} s")
+}
+
+impl Open {
+    pub(super) fn inspect(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let selected = self.selected;
+            match selected.and_then(|id| self.history.project().clip(id).cloned()) {
+                Some(clip) => self.clip_settings(ui, &clip),
+                None => self.project_settings(ui),
+            }
+            ui.add_space(12.0);
+        });
+    }
+
+    fn adjust(&mut self, name: &'static str, id: ClipId, change: impl FnOnce(&mut Clip)) {
+        self.history.adjust(name, |p| {
+            if let Some(clip) = p.clip_mut(id) {
+                change(clip);
+            }
+        });
+    }
+
+    fn clip_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let id = clip.id;
+        let name = clip.media.path.file_name().unwrap_or_default();
+        ui.add(Label::new(RichText::new(name.to_string_lossy()).heading()).truncate());
+
+        ui.add_space(4.0);
+        let mut speed = clip.speed;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = 104.0;
+            name_column(ui, NAMES, Label::new("Speed"));
+            let slider = Slider::new(&mut speed, SPEEDS)
+                .logarithmic(true)
+                .smart_aim(false)
+                .custom_formatter(|n, _| times(n))
+                .custom_parser(|t| t.trim_end_matches(['×', 'x']).trim().parse().ok());
+            let slider = ui.add(slider);
+            slider.widget_info(|| {
+                eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Slider, true, "Speed")
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding.x = 6.0;
+            for step in SPEED_STEPS {
+                let button = Button::selectable(clip.speed == step, times(step));
+                if ui.add(button.frame_when_inactive(true)).clicked() {
+                    speed = step;
+                }
+            }
+        });
+        if speed != clip.speed {
+            self.history.adjust("speed", |p| p.set_speed(id, speed));
+        }
+
+        if !clip.sounds.is_empty() {
+            heading(ui, "Sound");
+        }
+        for (n, sound) in clip.sounds.iter().enumerate() {
+            let mut sound = *sound;
+            let name = clip.media.sounds.get(n).map_or("Sound", String::as_str);
+            ui.horizontal(|ui| {
+                let (icon, label) = if sound.muted {
+                    (Icon::Muted, format!("Turn on {name}"))
+                } else {
+                    (Icon::Sound, format!("Mute {name}"))
+                };
+                if icons::button(ui, icon, &label, 26.0).clicked() {
+                    sound.muted = !sound.muted;
+                }
+                ui.add(Label::new(name).truncate());
+            });
+            ui.push_id(n, |ui| {
+                slide(ui, "Volume", &mut sound.volume, VOLUMES, 1.0, percent);
+            });
+            if sound != clip.sounds[n] {
+                self.adjust("sound", id, |c| c.sounds[n] = sound);
+            }
+        }
+
+        heading(ui, "Fades");
+        let most = (clip.length().as_secs_f64() / 2.0).min(LONGEST_FADE);
+        let (mut fade_in, mut fade_out) = (clip.fade_in.as_secs_f64(), clip.fade_out.as_secs_f64());
+        let ticks = |s: f64| Ticks((s * Ticks::PER_SECOND as f64) as i64);
+        if slide(ui, "Fade in", &mut fade_in, 0.0..=most, 0.0, seconds) {
+            self.adjust("fade in", id, |c| c.fade_in = ticks(fade_in));
+        }
+        if slide(ui, "Fade out", &mut fade_out, 0.0..=most, 0.0, seconds) {
+            self.adjust("fade out", id, |c| c.fade_out = ticks(fade_out));
+        }
+
+        if clip.media.picture.is_some() {
+            self.key_settings(ui, clip);
+            self.look_settings(ui, clip);
+        }
+    }
+
+    fn key_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let id = clip.id;
+        heading(ui, "Green screen");
+        let mut is_on = clip.key.is_some();
+        if ui
+            .checkbox(&mut is_on, "Make a colour see-through")
+            .changed()
+        {
+            self.history.edit(|p| {
+                if let Some(clip) = p.clip_mut(id) {
+                    clip.key = is_on.then(Default::default);
+                }
+            });
+            if !is_on {
+                self.picking = None;
+            }
+            return;
+        }
+        let Some(mut key) = clip.key else { return };
+        ui.horizontal(|ui| {
+            name_column(ui, NAMES, Label::new("Colour"));
+            ui.color_edit_button_srgb(&mut key.colour);
+            let is_picking = self.picking == Some(id);
+            let label = "Pick the colour in the preview";
+            if icons::toggle(ui, Icon::Pick, label, 30.0, is_picking).clicked() {
+                self.picking = (!is_picking).then_some(id);
+            }
+            if is_picking {
+                ui.label(RichText::new("Click it").small());
+            }
+        });
+        slide(
+            ui,
+            "Tolerance",
+            &mut key.tolerance,
+            0.0..=1.0,
+            0.35,
+            percent,
+        );
+        slide(ui, "Soft edge", &mut key.softness, 0.0..=1.0, 0.1, percent);
+        slide(ui, "Remove tint", &mut key.spill, 0.0..=1.0, 0.5, percent);
+        if Some(key) != clip.key {
+            self.adjust("key", id, |c| c.key = Some(key));
+        }
+    }
+
+    fn look_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let mut look = clip.look;
+        heading(ui, "Picture");
+        slide(ui, "Size", &mut look.scale, 0.05..=4.0, 1.0, percent);
+        slide(ui, "Across", &mut look.x, -1.0..=1.0, 0.0, percent);
+        slide(ui, "Down", &mut look.y, -1.0..=1.0, 0.0, percent);
+        slide(ui, "Opacity", &mut look.opacity, 0.0..=1.0, 1.0, percent);
+        heading(ui, "Colour");
+        slide(
+            ui,
+            "Brightness",
+            &mut look.brightness,
+            -1.0..=1.0,
+            0.0,
+            percent,
+        );
+        slide(ui, "Contrast", &mut look.contrast, -1.0..=1.0, 0.0, percent);
+        slide(
+            ui,
+            "Saturation",
+            &mut look.saturation,
+            -1.0..=1.0,
+            0.0,
+            percent,
+        );
+        heading(ui, "Crop");
+        let Crop {
+            left,
+            top,
+            right,
+            bottom,
+        } = &mut look.crop;
+        // At least a tenth of the picture stays.
+        for (name, side, other) in [("Left", &mut *left, *right), ("Top", &mut *top, *bottom)] {
+            slide(ui, name, side, 0.0..=(0.9 - other).max(0.0), 0.0, percent);
+        }
+        for (name, side, other) in [("Right", right, *left), ("Bottom", bottom, *top)] {
+            slide(ui, name, side, 0.0..=(0.9 - other).max(0.0), 0.0, percent);
+        }
+        ui.add_space(4.0);
+        if clip.look != Look::default() && ui.button("Reset picture").clicked() {
+            look = Look::default();
+        }
+        if look != clip.look {
+            self.adjust("look", clip.id, |c| c.look = look);
+        }
+    }
+
+    fn project_settings(&mut self, ui: &mut Ui) {
+        ui.heading("Project");
+        let project = self.history.project();
+        let mut size = (project.width, project.height);
+        let mut fps = project.fps;
+        ui.label("Picture size");
+        choice(ui, "Picture size", &mut size, &SIZES, |(w, h)| {
+            format!("{w} × {h}")
+        });
+        ui.label("Frames per second");
+        choice(
+            ui,
+            "Frames",
+            &mut fps,
+            &[24, 25, 30, 50, 60, 120],
+            u32::to_string,
+        );
+        if (size, fps) != ((project.width, project.height), project.fps) {
+            self.history
+                .edit(|p| (p.width, p.height, p.fps) = (size.0, size.1, fps));
+        }
+        ui.add_space(10.0);
+        ui.heading("Selected clip");
+        ui.label("Click a clip on the timeline to change its speed, sound, colours or position.");
+        ui.add_space(10.0);
+        ui.heading("Keys");
+        for (key, does) in [
+            ("Space", "Play or pause"),
+            ("S", "Split at the marker"),
+            ("Del", "Delete the clip"),
+            ("Shift+Del", "Delete and close the gap"),
+            ("Ctrl+D", "Duplicate the clip"),
+            ("Left, Right", "One frame back or on"),
+            ("Ctrl+scroll", "Zoom the timeline"),
+            ("Alt", "Hold to drag without snapping"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+                name_column(ui, 72.0, Label::new(RichText::new(key).small().strong()));
+                ui.add(Label::new(RichText::new(does).small().weak()).wrap());
+            });
+        }
+    }
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(text).font(crate::theme::bold(15.0)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::times;
+
+    #[test]
+    fn speeds_are_short() {
+        assert_eq!(times(1.0), "1×");
+        assert_eq!(times(0.25), "0.25×");
+        assert_eq!(times(10.0), "10×");
+        assert_eq!(times(1.504), "1.5×");
+    }
+}

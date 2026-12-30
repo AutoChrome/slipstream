@@ -1,0 +1,279 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use slipstream_core::Ticks;
+
+/// Shortest clip on the timeline.
+pub const SHORTEST: Ticks = Ticks::from_millis(50);
+pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.1..=16.0;
+pub const VOLUMES: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+pub const MAX_LAYERS: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    next_id: u64,
+    /// Later layers are drawn over earlier ones. Never empty.
+    #[serde(rename = "layer", default)]
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Layer {
+    pub hidden: bool,
+    pub muted: bool,
+    /// In time order, and never overlapping.
+    #[serde(rename = "clip")]
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClipId(pub u64);
+
+/// Part of a source file, placed on the timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clip {
+    pub id: ClipId,
+    pub media: Media,
+    /// Where it begins on the timeline.
+    #[serde(with = "ticks")]
+    pub start: Ticks,
+    /// The part of the source that is used.
+    #[serde(with = "ticks")]
+    pub from: Ticks,
+    #[serde(with = "ticks")]
+    pub to: Ticks,
+    /// 2 is twice as fast.
+    pub speed: f64,
+    /// For each sound track in the source.
+    #[serde(rename = "sound", default)]
+    pub sounds: Vec<Sound>,
+    #[serde(default)]
+    pub look: Look,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<ChromaKey>,
+    #[serde(with = "ticks", default)]
+    pub fade_in: Ticks,
+    #[serde(with = "ticks", default)]
+    pub fade_out: Ticks,
+}
+
+/// A source file, and what was found in it when it was added.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Media {
+    pub path: PathBuf,
+    #[serde(with = "ticks")]
+    pub length: Ticks,
+    /// `None` for sound only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    #[serde(default)]
+    pub sounds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// Images per second, rounded.
+    pub fps: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sound {
+    /// 1 is unchanged.
+    pub volume: f32,
+    pub muted: bool,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            muted: false,
+        }
+    }
+}
+
+/// How the picture is placed and coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Look {
+    /// Centre of the picture, from -1 to 1 across the frame. 0 is the middle.
+    pub x: f32,
+    pub y: f32,
+    /// 1 just fits inside the frame.
+    pub scale: f32,
+    pub opacity: f32,
+    /// Parts cut off each side, from 0 to 0.9 of the source.
+    pub crop: Crop,
+    /// From -1 to 1. 0 is unchanged.
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+            crop: Crop::default(),
+            brightness: 0.0,
+            contrast: 0.0,
+            saturation: 0.0,
+        }
+    }
+}
+
+/// Makes one colour see-through, such as a green screen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChromaKey {
+    pub colour: [u8; 3],
+    /// How different from `colour` something may be and still disappear, 0 to 1.
+    pub tolerance: f32,
+    /// Width of the soft edge, 0 to 1.
+    pub softness: f32,
+    /// How strongly the key colour is taken out of what remains, 0 to 1.
+    pub spill: f32,
+}
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        Self {
+            colour: [0, 200, 0],
+            tolerance: 0.35,
+            softness: 0.1,
+            spill: 0.5,
+        }
+    }
+}
+
+impl Clip {
+    /// How long it takes on the timeline.
+    pub fn length(&self) -> Ticks {
+        Ticks(((self.to - self.from).0 as f64 / self.speed).round() as i64)
+    }
+
+    pub fn end(&self) -> Ticks {
+        self.start + self.length()
+    }
+
+    pub fn contains(&self, time: Ticks) -> bool {
+        self.start <= time && time < self.end()
+    }
+
+    /// The moment in the source that is shown at `time` on the timeline.
+    pub fn source_time(&self, time: Ticks) -> Ticks {
+        self.from + Ticks(((time - self.start).0 as f64 * self.speed).round() as i64)
+    }
+
+    /// Strength of the fades at `time`, from 0 to 1.
+    pub fn fade(&self, time: Ticks) -> f32 {
+        let part = |done: Ticks, whole: Ticks| {
+            if whole <= Ticks::ZERO {
+                1.0
+            } else {
+                (done.0 as f64 / whole.0 as f64).clamp(0.0, 1.0) as f32
+            }
+        };
+        part(time - self.start, self.fade_in) * part(self.end() - time, self.fade_out)
+    }
+}
+
+impl Project {
+    pub fn new(width: u32, height: u32, fps: u32) -> Self {
+        Self {
+            width,
+            height,
+            fps,
+            next_id: 1,
+            layers: vec![Layer::default()],
+        }
+    }
+
+    pub fn clips(&self) -> impl Iterator<Item = &Clip> {
+        self.layers.iter().flat_map(|l| &l.clips)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clips().next().is_none()
+    }
+
+    pub fn length(&self) -> Ticks {
+        self.clips().map(Clip::end).max().unwrap_or(Ticks::ZERO)
+    }
+
+    pub fn clip(&self, id: ClipId) -> Option<&Clip> {
+        self.clips().find(|c| c.id == id)
+    }
+
+    /// For changes that do not affect when the clip plays. Use the methods for
+    /// those, as they keep clips from overlapping.
+    pub fn clip_mut(&mut self, id: ClipId) -> Option<&mut Clip> {
+        self.layers
+            .iter_mut()
+            .flat_map(|l| &mut l.clips)
+            .find(|c| c.id == id)
+    }
+
+    /// The layer that holds a clip.
+    pub fn layer_of(&self, id: ClipId) -> Option<usize> {
+        self.layers
+            .iter()
+            .position(|l| l.clips.iter().any(|c| c.id == id))
+    }
+
+    pub(crate) fn new_id(&mut self) -> ClipId {
+        let id = ClipId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Used after loading, when `next_id` cannot be trusted.
+    pub(crate) fn repair_ids(&mut self) {
+        let highest = self.clips().map(|c| c.id.0).max().unwrap_or(0);
+        self.next_id = self.next_id.max(highest.saturating_add(1));
+    }
+}
+
+/// Times are stored as seconds, so that project files can be read by people.
+mod ticks {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use slipstream_core::Ticks;
+
+    pub fn serialize<S: Serializer>(t: &Ticks, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f64(t.as_secs_f64())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Ticks, D::Error> {
+        let seconds = f64::deserialize(d)?;
+        // Also refuses "not a number". A year is far more than anyone needs.
+        if (0.0..=31_536_000.0).contains(&seconds) {
+            Ok(Ticks((seconds * Ticks::PER_SECOND as f64).round() as i64))
+        } else {
+            Err(serde::de::Error::custom("a time is out of range"))
+        }
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "record"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+slipstream-buffer.workspace = true
+slipstream-capture.workspace = true
+slipstream-core.workspace = true
+slipstream-engine.workspace = true
+slipstream-mp4.workspace = true
+slipstream-win.workspace = true
+
+[lints]
+workspace = true

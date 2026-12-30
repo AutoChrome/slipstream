@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tools/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+slipstream-core = { path = "crates/core" }
+slipstream-audio = { path = "crates/audio" }
+slipstream-buffer = { path = "crates/buffer" }
+slipstream-project = { path = "crates/project" }
+slipstream-media = { path = "crates/media" }
+slipstream-mp4 = { path = "crates/mp4" }
+slipstream-editor = { path = "crates/editor" }
+slipstream-encode = { path = "crates/encode" }
+slipstream-capture = { path = "crates/capture" }
+slipstream-engine = { path = "crates/engine" }
+slipstream-shell = { path = "crates/shell" }
+slipstream-win = { path = "crates/win" }
+
+# mp4-atom is pre-1.0 and changes its structs between releases, so it is pinned.
+mp4-atom = "=0.18.0"
+# Without default features: `links` would add code that opens web pages.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "glow"] }
+serde = { version = "1.0.230", features = ["derive"] }
+tempfile = "3.27"
+thiserror = "2.0"
+toml = "1.2"
+windows = "0.101"
+# Must match `windows`; its `implement` macro refers to this crate by name.
+windows-core = "0.101"
+winresource = "0.1.34"
+
+egui_kittest = "0.38"
+proptest = "1.12"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

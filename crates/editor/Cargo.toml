@@ -1,0 +1,22 @@
+[package]
+name = "slipstream-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+slipstream-audio.workspace = true
+slipstream-core.workspace = true
+slipstream-encode.workspace = true
+slipstream-media.workspace = true
+slipstream-mp4.workspace = true
+slipstream-project.workspace = true
+slipstream-win.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

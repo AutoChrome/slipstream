@@ -1,0 +1,390 @@
+//! The settings page.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+
+use eframe::egui::{
+    self, Button, Frame, Key, Label, Margin, Panel, RichText, ScrollArea, Slider, TextEdit, Ui,
+};
+use slipstream_core::config::{Codec, Config, MAX_BUFFER_SECS, Resolution};
+use slipstream_core::hotkey::Hotkey;
+use slipstream_shell::pick_folder;
+
+use crate::controller::Controller;
+use crate::format;
+use crate::theme::bold;
+use crate::widgets::{choice, main_button, row, section};
+
+const BUFFER_LENGTHS: [u32; 9] = [30, 60, 120, 300, 600, 900, 1200, 1500, 1800];
+const RECENT_LENGTHS: [u32; 7] = [10, 15, 30, 60, 120, 300, 600];
+const FRAME_RATES: [u32; 7] = [30, 60, 90, 120, 144, 165, 240];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shortcut {
+    SaveRecent,
+    SaveAll,
+    Record,
+}
+
+pub struct SettingsPage {
+    /// Being edited, and not yet applied.
+    draft: Config,
+    draft_error: Option<String>,
+    /// The shortcut waiting for keys, and why the last attempt was refused.
+    listening: Option<Shortcut>,
+    key_error: Option<String>,
+    picked_folder: Option<Receiver<Option<PathBuf>>>,
+}
+
+impl SettingsPage {
+    pub fn new(config: Config) -> Self {
+        Self {
+            draft: config,
+            draft_error: None,
+            listening: None,
+            key_error: None,
+            picked_folder: None,
+        }
+    }
+
+    /// Follows a choice of screen made on another page.
+    pub fn set_screen(&mut self, screen: Option<String>) {
+        self.draft.capture.screen = screen;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, controller: &Controller) {
+        self.take_picked_folder();
+        self.listen_for_keys(ui, controller);
+        let config = controller.config();
+        if self.draft != config {
+            Panel::bottom("apply")
+                .frame(Frame::new().inner_margin(Margin::symmetric(0, 14)))
+                .show(ui, |ui| self.apply_bar(ui, controller, &config));
+        }
+        ui.label(RichText::new("Settings").font(bold(26.0)));
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| self.rows(ui, controller));
+    }
+
+    fn rows(&mut self, ui: &mut Ui, controller: &Controller) {
+        section(ui, "Replay", |ui| {
+            row(ui, "Keep the last", |ui| {
+                choice(
+                    ui,
+                    "Keep the last",
+                    &mut self.draft.buffer.seconds,
+                    &BUFFER_LENGTHS,
+                    |s| format::length(*s),
+                );
+            });
+            row(ui, "Memory", |ui| {
+                let plan = controller.ram_plan(&self.draft);
+                let needed = format::size(plan.needed);
+                if plan.fits() {
+                    ui.label(format!("Uses up to {needed}"));
+                } else {
+                    let text = format!(
+                        "Needs {needed}, but the limit is {}, so it will hold less",
+                        format::size(plan.limit)
+                    );
+                    let colour = ui.visuals().error_fg_color;
+                    ui.label(RichText::new(text).color(colour));
+                }
+            });
+            row(ui, "Memory limit", |ui| {
+                let mut is_automatic = self.draft.buffer.max_ram_mib.is_none();
+                if ui.checkbox(&mut is_automatic, "Automatic").changed() {
+                    let automatic = controller.ram_plan(&self.draft).limit >> 20;
+                    self.draft.buffer.max_ram_mib =
+                        (!is_automatic).then(|| u32::try_from(automatic).unwrap_or(1024).max(64));
+                }
+                if let Some(limit) = &mut self.draft.buffer.max_ram_mib {
+                    let drag = egui::DragValue::new(limit).range(64..=262_144).speed(16);
+                    ui.add(drag.suffix(" MB"));
+                }
+            });
+        });
+
+        section(ui, "Picture", |ui| {
+            row(ui, "Size", |ui| {
+                let sizes = [
+                    Resolution::Native,
+                    Resolution::P2160,
+                    Resolution::P1440,
+                    Resolution::P1080,
+                    Resolution::P720,
+                ];
+                choice(
+                    ui,
+                    "Size",
+                    &mut self.draft.video.resolution,
+                    &sizes,
+                    resolution_name,
+                );
+            });
+            row(ui, "Frames per second", |ui| {
+                choice(
+                    ui,
+                    "Frames per second",
+                    &mut self.draft.video.fps,
+                    &FRAME_RATES,
+                    u32::to_string,
+                );
+            });
+            row(ui, "Quality", |ui| {
+                let mut mbps = self.draft.video.bitrate_kbps / 1000;
+                let slider = Slider::new(&mut mbps, 1..=150)
+                    .logarithmic(true)
+                    .suffix(" Mbps");
+                if ui.add(slider).changed() {
+                    self.draft.video.bitrate_kbps = mbps * 1000;
+                }
+            });
+            row(ui, "Format", |ui| {
+                choice(
+                    ui,
+                    "Format",
+                    &mut self.draft.video.codec,
+                    &[Codec::H264, Codec::Hevc],
+                    |c| match c {
+                        Codec::H264 => "H.264, plays everywhere".into(),
+                        Codec::Hevc => "HEVC, looks better at the same size".into(),
+                    },
+                );
+            });
+            row(ui, "Mouse pointer", |ui| {
+                ui.checkbox(&mut self.draft.capture.show_cursor, "Record it");
+            });
+        });
+
+        section(ui, "Sound", |ui| {
+            row(ui, "System sound", |ui| {
+                ui.checkbox(&mut self.draft.audio.system, "Record what you hear");
+            });
+            row(ui, "Microphone", |ui| {
+                ui.checkbox(&mut self.draft.audio.microphone, "Record your voice")
+                    .on_hover_text("Kept as a separate track, so it can be turned down later");
+            });
+        });
+
+        section(ui, "Clips", |ui| {
+            row(ui, "Folder", |ui| {
+                let folder = controller.folder(&self.draft);
+                if ui.button("Choose").clicked() && self.picked_folder.is_none() {
+                    self.picked_folder = Some(ask_for_folder(ui.ctx().clone()));
+                }
+                ui.add(Label::new(folder.display().to_string()).truncate());
+            });
+            row(ui, "Names start with", |ui| {
+                let name = &mut self.draft.output.name_prefix;
+                ui.add(
+                    TextEdit::singleline(name)
+                        .char_limit(40)
+                        .desired_width(200.0),
+                );
+            });
+            row(ui, "Notification", |ui| {
+                ui.checkbox(
+                    &mut self.draft.output.notify,
+                    "Tell me when a clip is saved",
+                );
+            });
+        });
+
+        section(ui, "Shortcuts", |ui| {
+            row(ui, "Save the last", |ui| {
+                let longest = self.draft.buffer.seconds.min(MAX_BUFFER_SECS);
+                let lengths: Vec<_> = RECENT_LENGTHS
+                    .into_iter()
+                    .filter(|s| *s <= longest)
+                    .collect();
+                choice(
+                    ui,
+                    "Save the last",
+                    &mut self.draft.hotkeys.save_recent_secs,
+                    &lengths,
+                    |s| format::length(*s),
+                );
+                self.shortcut_button(ui, controller, Shortcut::SaveRecent);
+            });
+            row(ui, "Save everything", |ui| {
+                self.shortcut_button(ui, controller, Shortcut::SaveAll);
+            });
+            row(ui, "Start and stop recording", |ui| {
+                self.shortcut_button(ui, controller, Shortcut::Record);
+            });
+        });
+        if let Some(error) = &self.key_error {
+            let colour = ui.visuals().error_fg_color;
+            ui.label(RichText::new(error).color(colour));
+        }
+        ui.add_space(20.0);
+    }
+
+    fn shortcut_button(&mut self, ui: &mut Ui, controller: &Controller, shortcut: Shortcut) {
+        let is_listening = self.listening == Some(shortcut);
+        let text = if is_listening {
+            "Press the new keys, or Esc".into()
+        } else {
+            self.shortcut(shortcut).to_string()
+        };
+        let button = Button::selectable(is_listening, text).frame_when_inactive(true);
+        let response = ui.add(button).on_hover_text("Click to change");
+        if response.clicked() {
+            if is_listening {
+                self.stop_listening(controller);
+            } else {
+                self.key_error = None;
+                self.listening = Some(shortcut);
+                controller.suspend_hotkeys(true);
+            }
+        }
+    }
+
+    fn shortcut(&mut self, shortcut: Shortcut) -> &mut Hotkey {
+        match shortcut {
+            Shortcut::SaveRecent => &mut self.draft.hotkeys.save_recent,
+            Shortcut::SaveAll => &mut self.draft.hotkeys.save_all,
+            Shortcut::Record => &mut self.draft.hotkeys.toggle_recording,
+        }
+    }
+
+    fn listen_for_keys(&mut self, ui: &Ui, controller: &Controller) {
+        let Some(shortcut) = self.listening else {
+            return;
+        };
+        let pressed = ui.input_mut(|i| {
+            let at = i.events.iter().position(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })?;
+            match i.events.remove(at) {
+                egui::Event::Key { key, modifiers, .. } => Some((key, modifiers)),
+                _ => None,
+            }
+        });
+        let Some((key, modifiers)) = pressed else {
+            return;
+        };
+        if key == Key::Escape {
+            return self.stop_listening(controller);
+        }
+        match hotkey_from(key, modifiers) {
+            Ok(hotkey) => {
+                *self.shortcut(shortcut) = hotkey;
+                self.stop_listening(controller);
+            }
+            Err(reason) => self.key_error = Some(reason),
+        }
+    }
+
+    pub fn stop_listening(&mut self, controller: &Controller) {
+        if self.listening.take().is_some() {
+            self.key_error = None;
+            controller.suspend_hotkeys(false);
+        }
+    }
+
+    fn take_picked_folder(&mut self) {
+        if let Some(answer) = self.picked_folder.as_ref().map(Receiver::try_recv) {
+            match answer {
+                Ok(folder) => {
+                    if folder.is_some() {
+                        self.draft.output.directory = folder;
+                    }
+                    self.picked_folder = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.picked_folder = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    fn apply_bar(&mut self, ui: &mut Ui, controller: &Controller, config: &Config) {
+        ui.horizontal(|ui| {
+            if main_button(ui, "Apply changes").clicked() {
+                self.stop_listening(controller);
+                self.draft_error = match controller.apply(self.draft.clone()) {
+                    Ok(()) => None,
+                    Err(e) => Some(e.to_string()),
+                };
+            }
+            if ui.button("Undo changes").clicked() {
+                self.stop_listening(controller);
+                self.draft = config.clone();
+                self.draft_error = None;
+            }
+            let restarts = self.draft.video != config.video || self.draft.capture != config.capture;
+            if let Some(error) = &self.draft_error {
+                let colour = ui.visuals().error_fg_color;
+                ui.add(Label::new(RichText::new(error).color(colour)).wrap());
+            } else if restarts {
+                let text = "Clears what is in memory, because the picture changes.";
+                ui.add(Label::new(text).wrap());
+            }
+        });
+    }
+}
+
+fn resolution_name(resolution: &Resolution) -> String {
+    match resolution {
+        Resolution::Native => "Same as the screen".into(),
+        Resolution::P2160 => "4K (2160p)".into(),
+        Resolution::P1440 => "2K (1440p)".into(),
+        Resolution::P1080 => "1080p".into(),
+        Resolution::P720 => "720p".into(),
+        Resolution::Custom { width, height } => format!("{width} × {height}"),
+    }
+}
+
+fn hotkey_from(key: Key, modifiers: egui::Modifiers) -> Result<Hotkey, String> {
+    let mut text = String::new();
+    for (on, name) in [
+        (modifiers.ctrl, "Ctrl+"),
+        (modifiers.alt, "Alt+"),
+        (modifiers.shift, "Shift+"),
+    ] {
+        if on {
+            text += name;
+        }
+    }
+    text += key.name();
+    text.parse().map_err(|e| format!("{text}: {e}"))
+}
+
+/// Asks on a separate thread, so the window keeps working meanwhile.
+fn ask_for_folder(ctx: egui::Context) -> Receiver<Option<PathBuf>> {
+    let (answer, receiver) = channel();
+    std::thread::spawn(move || {
+        let _ = answer.send(pick_folder().ok().flatten());
+        ctx.request_repaint();
+    });
+    receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_become_hotkeys() {
+        let ctrl_alt = egui::Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        let text = |k, m| hotkey_from(k, m).map(|h| h.to_string());
+        assert_eq!(text(Key::F9, ctrl_alt), Ok("Ctrl+Alt+F9".into()));
+        assert_eq!(text(Key::Num5, ctrl_alt), Ok("Ctrl+Alt+5".into()));
+        assert_eq!(text(Key::S, ctrl_alt), Ok("Ctrl+Alt+S".into()));
+        assert!(text(Key::S, egui::Modifiers::NONE).is_err());
+        assert!(text(Key::Space, ctrl_alt).is_err());
+    }
+}

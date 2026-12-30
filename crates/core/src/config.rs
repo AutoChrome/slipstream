@@ -1,0 +1,438 @@
+//! User configuration: loading, validation, and the RAM estimate.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::hotkey::Hotkey;
+use crate::output;
+
+pub const MIN_BUFFER_SECS: u32 = 15;
+pub const MAX_BUFFER_SECS: u32 = 30 * 60;
+const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+const MIB: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub capture: Capture,
+    pub video: Video,
+    pub audio: Audio,
+    pub buffer: Buffer,
+    pub output: Output,
+    pub hotkeys: Hotkeys,
+    /// Allows more detail in the log. Off by default for privacy.
+    pub debug_logging: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Capture {
+    /// Windows' name for the screen, such as `\\.\DISPLAY1`. `None`, or a screen
+    /// that is not connected, means the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+    pub show_cursor: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Video {
+    pub codec: Codec,
+    pub resolution: Resolution,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Codec {
+    H264,
+    Hevc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resolution {
+    #[serde(rename = "native")]
+    Native,
+    #[serde(rename = "2160p")]
+    P2160,
+    #[serde(rename = "1440p")]
+    P1440,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "custom")]
+    Custom { width: u32, height: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Audio {
+    pub system: bool,
+    pub microphone: bool,
+    /// Per track.
+    pub bitrate_kbps: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Buffer {
+    pub seconds: u32,
+    /// Overrides the automatic RAM limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_ram_mib: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Output {
+    /// `None` means `Slipstream` in the user's Videos folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
+    pub name_prefix: String,
+    /// Show a Windows notification when a clip is saved.
+    pub notify: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Hotkeys {
+    pub save_all: Hotkey,
+    pub save_recent: Hotkey,
+    pub save_recent_secs: u32,
+    pub toggle_recording: Hotkey,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            screen: None,
+            show_cursor: true,
+        }
+    }
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Self {
+            codec: Codec::H264,
+            resolution: Resolution::P1080,
+            fps: 60,
+            bitrate_kbps: 20_000,
+        }
+    }
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            system: true,
+            microphone: true,
+            bitrate_kbps: 160,
+        }
+    }
+}
+
+impl Default for Buffer {
+    fn default() -> Self {
+        Self {
+            seconds: 60,
+            max_ram_mib: None,
+        }
+    }
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Self {
+            directory: None,
+            name_prefix: "Slipstream".into(),
+            notify: true,
+        }
+    }
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        let key = |s: &str| s.parse().expect("built-in hotkeys are valid");
+        Self {
+            save_all: key("Ctrl+Alt+F9"),
+            save_recent: key("Ctrl+Alt+F10"),
+            save_recent_secs: 30,
+            toggle_recording: key("Ctrl+Alt+F11"),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("could not read or write the configuration: {0}")]
+    Io(#[from] io::Error),
+    #[error("the configuration file is larger than 64 KiB")]
+    TooLarge,
+    #[error("the configuration file is not valid: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("could not encode the configuration: {0}")]
+    Encode(#[from] toml::ser::Error),
+    #[error("{field} must be between {min} and {max}, but is {value}")]
+    Range {
+        field: &'static str,
+        min: u32,
+        max: u32,
+        value: u32,
+    },
+    #[error("custom width and height must be even numbers")]
+    OddResolution,
+    #[error("each action needs its own hotkey, but {0} is used twice")]
+    DuplicateHotkey(Hotkey),
+    #[error("the filename prefix contains characters that are not allowed")]
+    NamePrefix,
+    #[error(transparent)]
+    OutputDir(#[from] output::PathError),
+}
+
+fn in_range(field: &'static str, value: u32, min: u32, max: u32) -> Result<(), ConfigError> {
+    if (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(ConfigError::Range {
+            field,
+            min,
+            max,
+            value,
+        })
+    }
+}
+
+impl Config {
+    /// Loads and validates the file, or returns the defaults if there is none.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = match std::fs::metadata(path) {
+            Ok(m) if m.len() > MAX_CONFIG_BYTES => return Err(ConfigError::TooLarge),
+            Ok(_) => std::fs::read_to_string(path)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let config: Self = toml::from_str(&text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validates first, so an invalid configuration can never reach the disk.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        self.validate()?;
+        output::replace_file(path, toml::to_string_pretty(self)?.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        in_range("video.fps", self.video.fps, 10, 240)?;
+        in_range(
+            "video.bitrate_kbps",
+            self.video.bitrate_kbps,
+            1_000,
+            150_000,
+        )?;
+        if let Resolution::Custom { width, height } = self.video.resolution {
+            in_range("video.resolution width", width, 320, 7680)?;
+            in_range("video.resolution height", height, 240, 4320)?;
+            if width % 2 != 0 || height % 2 != 0 {
+                return Err(ConfigError::OddResolution);
+            }
+        }
+        in_range("audio.bitrate_kbps", self.audio.bitrate_kbps, 96, 192)?;
+        in_range(
+            "buffer.seconds",
+            self.buffer.seconds,
+            MIN_BUFFER_SECS,
+            MAX_BUFFER_SECS,
+        )?;
+        if let Some(mib) = self.buffer.max_ram_mib {
+            in_range("buffer.max_ram_mib", mib, 64, 256 * 1024)?;
+        }
+        if let Some(dir) = &self.output.directory {
+            output::validate_output_dir(dir)?;
+        }
+        if output::sanitise_stem(&self.output.name_prefix) != self.output.name_prefix {
+            return Err(ConfigError::NamePrefix);
+        }
+        let h = &self.hotkeys;
+        in_range(
+            "hotkeys.save_recent_secs",
+            h.save_recent_secs,
+            5,
+            MAX_BUFFER_SECS,
+        )?;
+        if h.save_all == h.save_recent || h.save_all == h.toggle_recording {
+            return Err(ConfigError::DuplicateHotkey(h.save_all));
+        }
+        if h.save_recent == h.toggle_recording {
+            return Err(ConfigError::DuplicateHotkey(h.save_recent));
+        }
+        Ok(())
+    }
+
+    /// Expected size of a full buffer. Includes one extra second, because
+    /// eviction works in whole GOPs of about that length.
+    pub fn estimated_buffer_bytes(&self) -> u64 {
+        let tracks = u64::from(self.audio.system) + u64::from(self.audio.microphone);
+        let kbps = u64::from(self.video.bitrate_kbps) + tracks * u64::from(self.audio.bitrate_kbps);
+        kbps * 1000 / 8 * (u64::from(self.buffer.seconds) + 1)
+    }
+
+    /// Decides the RAM limit for a machine with `total_ram` bytes.
+    pub fn ram_plan(&self, total_ram: u64) -> RamPlan {
+        let needed = self.estimated_buffer_bytes();
+        let limit = match self.buffer.max_ram_mib {
+            Some(mib) => (u64::from(mib) * MIB).min(total_ram / 2),
+            // Headroom because encoders overshoot their target bitrate.
+            None => (needed + needed / 4).min(total_ram / 4),
+        };
+        RamPlan { needed, limit }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RamPlan {
+    pub needed: u64,
+    pub limit: u64,
+}
+
+impl RamPlan {
+    /// If false, the buffer would silently be shorter than the user asked for,
+    /// so the UI must say so.
+    pub fn fits(&self) -> bool {
+        self.needed <= self.limit
+    }
+}
+
+impl Resolution {
+    /// The size to encode for a given source. Keeps the aspect ratio, never
+    /// upscales, and always gives the even dimensions that NV12 needs.
+    pub fn output_size(self, source: (u32, u32)) -> (u32, u32) {
+        let (sw, sh) = (source.0.max(2), source.1.max(2));
+        let landscape_box = match self {
+            Self::Native => (sw, sh),
+            Self::P2160 => (3840, 2160),
+            Self::P1440 => (2560, 1440),
+            Self::P1080 => (1920, 1080),
+            Self::P720 => (1280, 720),
+            Self::Custom { width, height } => (width, height),
+        };
+        let is_preset = !matches!(self, Self::Native | Self::Custom { .. });
+        let (bw, bh) = if is_preset && sh > sw {
+            (landscape_box.1, landscape_box.0)
+        } else {
+            landscape_box
+        };
+        let even = |v: u64| u32::try_from(v & !1).unwrap_or(u32::MAX - 1).max(2);
+        let (sw, sh, bw, bh) = (u64::from(sw), u64::from(sh), u64::from(bw), u64::from(bh));
+        if sw <= bw && sh <= bh {
+            (even(sw), even(sh))
+        } else if sw * bh >= sh * bw {
+            (even(bw), even(sh * bw / sw))
+        } else {
+            (even(sw * bh / sh), even(bh))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn defaults_are_valid_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("config.toml");
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        let mut c = Config::default();
+        c.video.resolution = Resolution::Custom {
+            width: 1600,
+            height: 900,
+        };
+        c.output.directory = Some(r"D:\Clips".into());
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn partial_files_use_defaults_and_typos_are_errors() {
+        let c: Config = toml::from_str("[video]\nfps = 90\nresolution = \"1440p\"").unwrap();
+        assert_eq!(
+            (c.video.fps, c.video.resolution, c.buffer.seconds),
+            (90, Resolution::P1440, 60)
+        );
+        assert!(toml::from_str::<Config>("[video]\nfsp = 90").is_err());
+        assert!(toml::from_str::<Config>("[hotkeys]\nsave_all = \"S\"").is_err());
+    }
+
+    #[test]
+    fn invalid_values_are_rejected_and_never_saved() {
+        let edits: [fn(&mut Config); 9] = [
+            |c| c.video.fps = 0,
+            |c| c.video.bitrate_kbps = u32::MAX,
+            |c| {
+                c.video.resolution = Resolution::Custom {
+                    width: 1601,
+                    height: 900,
+                }
+            },
+            |c| c.buffer.seconds = MAX_BUFFER_SECS + 1,
+            |c| c.buffer.seconds = 0,
+            |c| c.output.directory = Some(r"C:\a\..\b".into()),
+            |c| c.output.name_prefix = r"..\x".into(),
+            |c| c.hotkeys.save_recent = c.hotkeys.save_all,
+            |c| c.audio.bitrate_kbps = 1,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (i, edit) in edits.iter().enumerate() {
+            let mut c = Config::default();
+            edit(&mut c);
+            assert!(c.save(&path).is_err(), "edit {i}");
+        }
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn ram_plan_matches_the_design_figures() {
+        let gb = 1_000_000_000;
+        let mut c = Config::default();
+        assert_eq!(c.estimated_buffer_bytes() / 1_000_000, 154); // 1080p60, 60 s
+        c.video.bitrate_kbps = 24_500; // 1440p60 HEVC
+        c.buffer.seconds = 900;
+        assert_eq!(c.estimated_buffer_bytes() / 10_000_000, 279); // 2.8 GB
+        assert!(c.ram_plan(16 * gb).fits());
+        c.buffer.seconds = 1800;
+        assert!(!c.ram_plan(16 * gb).fits());
+        c.buffer.max_ram_mib = Some(1024 * 1024);
+        assert_eq!(c.ram_plan(16 * gb).limit, 8 * gb);
+    }
+
+    #[test]
+    fn output_sizes() {
+        use Resolution::*;
+        assert_eq!(P1080.output_size((1920, 1200)), (1728, 1080));
+        assert_eq!(P1080.output_size((2560, 1440)), (1920, 1080));
+        assert_eq!(P1440.output_size((1920, 1080)), (1920, 1080));
+        assert_eq!(P1080.output_size((1440, 2560)), (1080, 1920));
+        assert_eq!(P1080.output_size((3440, 1440)), (1920, 802));
+        assert_eq!(Native.output_size((1367, 769)), (1366, 768));
+    }
+
+    proptest! {
+        #[test]
+        fn output_size_is_even_and_never_larger(w in 2u32..8000, h in 2u32..8000) {
+            for r in [Resolution::Native, Resolution::P2160, Resolution::P1080, Resolution::P720] {
+                let (ow, oh) = r.output_size((w, h));
+                prop_assert!(ow % 2 == 0 && oh % 2 == 0 && ow >= 2 && oh >= 2);
+                prop_assert!(ow <= w && oh <= h);
+            }
+        }
+    }
+}
