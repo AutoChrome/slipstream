@@ -19,10 +19,12 @@ mod textures;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
+mod updater;
 mod widgets;
 mod window;
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use slipstream_shell::Instance;
@@ -30,21 +32,30 @@ use slipstream_win::use_physical_pixels;
 
 use controller::{Controller, UiMessage};
 
+/// Tell a copy that was just started how the update went.
+const UPDATED: &str = "--updated";
+const UPDATE_FAILED: &str = "--update-failed";
+
 type AnyError = Box<dyn std::error::Error>;
 
 struct Options {
     config: PathBuf,
     /// Start in the tray, without opening the window.
     hidden: bool,
+    /// Whether an update that just took place went well.
+    updated: Option<bool>,
 }
 
 fn options() -> Result<Options, AnyError> {
     let mut config = None;
     let mut hidden = false;
+    let mut updated = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--hidden") => hidden = true,
+            Some(UPDATED) => updated = Some(true),
+            Some(UPDATE_FAILED) => updated = Some(false),
             Some("--config") => config = args.next().map(PathBuf::from),
             _ => {}
         }
@@ -55,20 +66,29 @@ fn options() -> Result<Options, AnyError> {
             .join("Slipstream")
             .join("config.toml"),
     };
-    Ok(Options { config, hidden })
+    Ok(Options {
+        config,
+        hidden,
+        updated,
+    })
 }
 
 fn main() -> Result<(), AnyError> {
+    // Asked first, as the answer changes when the file is renamed.
+    let program = std::env::current_exe()?;
     let options = options()?;
     // Fails only if already set, for example by a compatibility setting.
     let _ = use_physical_pixels();
-    let Some(_instance) = Instance::acquire()? else {
+    let Some(instance) = Instance::acquire()? else {
         Instance::show_other();
         return Ok(());
     };
 
     let (ui, messages) = mpsc::channel();
-    let controller = Controller::start(options.config, ui)?;
+    let controller = Controller::start(options.config.clone(), ui)?;
+    if let Some(is_well) = options.updated {
+        controller.updated(is_well);
+    }
     let mut open = !options.hidden;
     loop {
         if !open {
@@ -85,5 +105,23 @@ fn main() -> Result<(), AnyError> {
         }
     }
     controller.stop();
+    if controller.wants_restart() {
+        // Only one copy can run at a time.
+        drop(instance);
+        restart(&program, &options.config)?;
+    }
+    Ok(())
+}
+
+/// Starts the new version, or the old one again if that fails.
+fn restart(program: &Path, config: &Path) -> Result<(), AnyError> {
+    let args = |outcome: &str| [OsString::from(outcome), "--config".into(), config.into()];
+    if matches!(slipstream_update::start(program, &args(UPDATED)), Ok(true)) {
+        return Ok(());
+    }
+    slipstream_update::go_back(program)?;
+    std::process::Command::new(program)
+        .args(args(UPDATE_FAILED))
+        .spawn()?;
     Ok(())
 }

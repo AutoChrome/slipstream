@@ -15,6 +15,7 @@ slipstream-editor.workspace = true
 slipstream-engine.workspace = true
 slipstream-project.workspace = true
 slipstream-shell.workspace = true
+slipstream-update.workspace = true
 slipstream-win.workspace = true
 
 [build-dependencies]

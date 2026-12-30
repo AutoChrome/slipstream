@@ -1,12 +1,16 @@
 # Slipstream design
 
 A Windows replay recorder with a video editor. Replay footage is held in RAM and
-only written to disk when asked. Everything stays on this computer.
+only written to disk when asked. Clips never leave this computer.
 
 ## Rules that must not be broken
 
-- No network code. Media Foundation is started with `MFSTARTUP_NOSOCKET`, and
-  output to network shares is refused.
+- Only `update` uses the network, and only to download releases from GitHub over
+  HTTPS. It sends nothing about the user, the PC or the clips. There is no
+  telemetry. Media Foundation is started with `MFSTARTUP_NOSOCKET`, and output to
+  network shares is refused.
+- Nothing downloaded is run, or even written to disk, before its signature and
+  hash are checked. Nothing is installed without asking the user.
 - The replay buffer never writes to disk unless the user turns on disk-backed
   mode. Only a recording that the user started is written as it is made.
 - The editor never changes the clips it uses.
@@ -30,8 +34,10 @@ only written to disk when asked. Everything stays on this computer.
 | `engine` | Video pipeline, frame pacing, replay service, saving and recording | Forbidden |
 | `editor` | Preview, playback, thumbnails, sound mixing and export | Forbidden |
 | `shell` | Tray icon, hotkeys, notifications, single instance, file pickers, Recycle Bin | Yes |
+| `update` | Finding, checking and installing new versions | Yes |
 | `app` | The program itself: window, settings and editor page | Forbidden |
 | `tools/encoder-probe` | Tests a PC's encoders | Forbidden |
+| `tools/release` | Checks, builds, signs and publishes a version | Forbidden |
 | `tools/record` | Records the screen from the command line, without sound | Forbidden |
 
 ## Time and sync
@@ -137,6 +143,27 @@ Windows' reader has habits that `media` corrects, each guarded by a test:
 - Thumbnails and waveforms are only kept in RAM, up to 96 MB.
 - An export carries on when the window is closed.
 
+## Updates
+
+- A release on GitHub has `slipstream.exe` and `update.txt`: the version, size,
+  SHA-256 and notes, with an Ed25519 signature on the first line.
+- The public key is in the program. The private key is only on the author's PC, in
+  `%USERPROFILE%\.slipstream-release`. If it is lost, installed copies cannot be
+  updated any more. If it is stolen, others can make updates.
+- The check runs once a day, a minute after starting at the earliest, unless it is
+  turned off. The time of `last-update-check`, beside the settings, tells when the
+  last one was. Failed automatic checks are silent and repeated hourly.
+- The running program is renamed to `slipstream.previous.exe`, and the new one takes
+  its place. If the new one ends with an error within six seconds, the old one is
+  put back and started.
+- An update waits until recordings and exports have ended.
+- New settings need a default, as older files lack them. Older versions refuse files
+  with settings they do not know, so going back by hand resets the settings.
+
+To publish a version, describe it in `CHANGELOG.md`, commit, and run
+`cargo run -p release -- 0.2.0`. That sets the version, runs the checks, builds,
+signs, tags, pushes and publishes. With `--dry-run` it publishes nothing.
+
 ## Milestones
 
 | | Scope | State |
@@ -161,6 +188,7 @@ colours, green screen and export. It has no text, still images or reverse play.
 cargo test --workspace
 cargo test -p slipstream-mp4 --test ffmpeg -- --ignored   # needs ffmpeg
 cargo test -p slipstream-audio --test aac -- --ignored    # needs ffmpeg
+cargo test -p slipstream-update -- --ignored   # asks GitHub
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run --release -p slipstream              # --hidden starts it in the tray
 cargo run --release -p encoder-probe

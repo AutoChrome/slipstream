@@ -1,0 +1,62 @@
+//! Finds, checks and installs new versions of Slipstream.
+//!
+//! This is the only crate that uses the network. It downloads two files from
+//! the project's releases on GitHub, and sends nothing about the user or the
+//! PC. A release is only trusted if it is signed with the key that belongs to
+//! [`PUBLIC_KEY`], so whoever controls the server or the connection cannot
+//! make Slipstream run something else.
+
+mod http;
+mod install;
+mod release;
+
+pub use http::fetch;
+pub use install::{go_back, start, swap};
+pub use release::{PUBLIC_KEY, Release, Version, sign};
+
+/// Larger than any release will be.
+const MAX_PROGRAM_BYTES: u64 = 200 << 20;
+const MAX_MANIFEST_BYTES: u64 = 64 << 10;
+
+const RELEASES: &str = "https://github.com/AutoChrome/slipstream/releases";
+/// Names of the files in a release.
+pub const MANIFEST: &str = "update.txt";
+pub const PROGRAM: &str = "slipstream.exe";
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError {
+    #[error("GitHub could not be reached")]
+    Network(#[source] windows::core::Error),
+    #[error("GitHub answered with error {0}")]
+    Status(u32),
+    #[error("the download took too long")]
+    TooSlow,
+    #[error("the download is larger than it should be")]
+    TooLarge,
+    #[error("the address is not valid")]
+    Address,
+    #[error("the release is not signed by Slipstream's author")]
+    Signature,
+    #[error("the release description is not valid")]
+    Manifest,
+    #[error("the download is damaged")]
+    Damaged,
+}
+
+/// Looks up the newest release, and returns it if it is newer than `current`.
+pub fn check(current: Version) -> Result<Option<Release>, UpdateError> {
+    let url = format!("{RELEASES}/latest/download/{MANIFEST}");
+    let manifest = fetch(&url, MAX_MANIFEST_BYTES, |_| {})?;
+    let release = Release::verify(&manifest, &PUBLIC_KEY)?;
+    Ok((release.version > current).then_some(release))
+}
+
+/// Downloads the program into memory, so that nothing unchecked reaches the
+/// disk. `progress` gets the number of bytes so far.
+pub fn download(release: &Release, progress: impl FnMut(u64)) -> Result<Vec<u8>, UpdateError> {
+    let url = format!("{RELEASES}/download/v{}/{PROGRAM}", release.version);
+    let most = release.size.min(MAX_PROGRAM_BYTES);
+    let program = fetch(&url, most, progress)?;
+    release.verify_program(&program)?;
+    Ok(program)
+}

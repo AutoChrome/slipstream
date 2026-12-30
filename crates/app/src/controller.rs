@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use eframe::egui;
 use slipstream_buffer::Limits;
@@ -15,8 +15,10 @@ use slipstream_project::Project;
 use slipstream_shell::{
     Action, Bindings, Clock, Shell, TrayState, local_time, total_ram, videos_folder,
 };
+use slipstream_update::Version;
 use slipstream_win::now;
 
+use crate::updater::{Host, UpdateState, Updater};
 use crate::{AnyError, format};
 
 /// Leaves room for the date and time within the longest allowed name.
@@ -49,6 +51,8 @@ struct Current {
     saves: u64,
     was_working: bool,
     explained_tray: bool,
+    /// Start the program again after quitting, as it was updated.
+    restart: bool,
 }
 
 struct Inner {
@@ -62,6 +66,8 @@ struct Inner {
     export: Mutex<Option<Export>>,
     /// Present while the window is open.
     window: Mutex<Option<egui::Context>>,
+    /// Set right after everything else has started.
+    updater: OnceLock<Updater>,
 }
 
 #[derive(Clone)]
@@ -102,11 +108,16 @@ impl Controller {
                 saves: 0,
                 was_working: true,
                 explained_tray: false,
+                restart: false,
             }),
             ui,
             export: Mutex::new(None),
             window: Mutex::new(None),
+            updater: OnceLock::new(),
         }));
+        let stamp = controller.0.path.with_file_name("last-update-check");
+        let updater = Updater::start(stamp, controller.clone())?;
+        let _ = controller.0.updater.set(updater);
         let handler = controller.clone();
         std::thread::Builder::new()
             .name("events".into())
@@ -380,6 +391,34 @@ impl Controller {
         }
     }
 
+    pub fn update_state(&self) -> UpdateState {
+        self.0
+            .updater
+            .get()
+            .map_or(UpdateState::Unknown, Updater::state)
+    }
+
+    pub fn updater(&self) -> Option<&Updater> {
+        self.0.updater.get()
+    }
+
+    /// Whether to start the program again after quitting.
+    pub fn wants_restart(&self) -> bool {
+        self.current().restart
+    }
+
+    /// Tells how an update went, as the first thing after a restart.
+    pub fn updated(&self, is_well: bool) {
+        let version = Version::current();
+        if is_well {
+            let text = format!("This is version {version}.");
+            self.0.shell.notify("Slipstream is up to date", &text);
+        } else {
+            let text = format!("The new version did not start, so you are back on {version}.");
+            self.report(Notice::Problem(text.clone()), "Update failed", &text);
+        }
+    }
+
     /// Where projects are kept.
     pub fn projects_folder(&self) -> PathBuf {
         self.0.path.with_file_name("projects")
@@ -452,6 +491,32 @@ impl Controller {
             "Slipstream could not open its window",
             &format!("{reason}. The hotkeys and tray menu still work."),
         );
+    }
+}
+
+impl Host for Controller {
+    fn wants_checks(&self) -> bool {
+        self.current().config.updates.automatic
+    }
+
+    fn is_busy(&self) -> bool {
+        let is_exporting = self.export_progress().is_some_and(|p| p.result.is_none());
+        is_exporting || self.status().recording.is_some()
+    }
+
+    fn changed(&self) {
+        self.repaint();
+    }
+
+    fn found(&self, version: Version) {
+        let text = "Open Slipstream to install it when it suits you.";
+        let title = format!("Slipstream {version} is available");
+        self.notify_if_unseen(&title, text, false);
+    }
+
+    fn restart(&self) {
+        self.current().restart = true;
+        self.tell_ui(UiMessage::Quit);
     }
 }
 

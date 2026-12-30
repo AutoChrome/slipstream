@@ -20,13 +20,17 @@ slipstream-encode = { path = "crates/encode" }
 slipstream-capture = { path = "crates/capture" }
 slipstream-engine = { path = "crates/engine" }
 slipstream-shell = { path = "crates/shell" }
+slipstream-update = { path = "crates/update" }
 slipstream-win = { path = "crates/win" }
 
 # mp4-atom is pre-1.0 and changes its structs between releases, so it is pinned.
 mp4-atom = "=0.18.0"
+ed25519-dalek = "3.0"
 # Without default features: `links` would add code that opens web pages.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "glow"] }
+getrandom = "0.4"
 serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.11"
 tempfile = "3.27"
 thiserror = "2.0"
 toml = "1.2"

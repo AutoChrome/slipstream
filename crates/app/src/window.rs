@@ -268,6 +268,12 @@ impl Window<'_> {
                 State::Retrying(_) | State::WindowClosed => (YELLOW, "Replay off".into()),
             };
             state_line(ui, dot, &text);
+            if let Some(release) = self.app.controller.update_state().release() {
+                let text = format!("Update to {}", release.version);
+                if on_blue(ui, &text, 14.0, false).clicked() {
+                    self.open(Page::Settings);
+                }
+            }
         });
     }
 

@@ -9,10 +9,12 @@ use eframe::egui::{
 use slipstream_core::config::{Codec, Config, MAX_BUFFER_SECS, Resolution};
 use slipstream_core::hotkey::Hotkey;
 use slipstream_shell::pick_folder;
+use slipstream_update::Version;
 
 use crate::controller::Controller;
 use crate::format;
 use crate::theme::bold;
+use crate::updater::UpdateState;
 use crate::widgets::{choice, main_button, row, section};
 
 const BUFFER_LENGTHS: [u32; 9] = [30, 60, 120, 300, 600, 900, 1200, 1500, 1800];
@@ -68,6 +70,7 @@ impl SettingsPage {
     }
 
     fn rows(&mut self, ui: &mut Ui, controller: &Controller) {
+        update_offer(ui, controller);
         section(ui, "Replay", |ui| {
             row(ui, "Keep the last", |ui| {
                 choice(
@@ -219,6 +222,35 @@ impl SettingsPage {
             let colour = ui.visuals().error_fg_color;
             ui.label(RichText::new(error).color(colour));
         }
+
+        section(ui, "Updates", |ui| {
+            row(ui, "This version", |ui| {
+                ui.label(Version::current().to_string());
+                let state = controller.update_state();
+                let button = Button::new("Check now");
+                if ui.add_enabled(!state.is_busy(), button).clicked()
+                    && let Some(updater) = controller.updater()
+                {
+                    updater.check();
+                }
+                match state {
+                    UpdateState::Checking => drop(ui.label("Checking")),
+                    UpdateState::UpToDate => drop(ui.label("This is the newest version")),
+                    UpdateState::Failed(reason, None) => {
+                        let colour = ui.visuals().error_fg_color;
+                        ui.label(RichText::new(format!("Could not check: {reason}")).color(colour));
+                    }
+                    _ => {}
+                }
+            });
+            row(ui, "New versions", |ui| {
+                ui.checkbox(&mut self.draft.updates.automatic, "Check once a day")
+                    .on_hover_text(
+                        "Asks GitHub for the newest version number. Nothing about you or \
+                         your clips is sent, and nothing is installed until you say so.",
+                    );
+            });
+        });
         ui.add_space(20.0);
     }
 
@@ -331,6 +363,47 @@ impl SettingsPage {
             }
         });
     }
+}
+
+/// Offers a new version, if there is one.
+fn update_offer(ui: &mut Ui, controller: &Controller) {
+    let state = controller.update_state();
+    let (release, part) = match &state {
+        UpdateState::Downloading(release, part) => (release, Some(*part)),
+        state => match state.release() {
+            Some(release) => (release, None),
+            None => return,
+        },
+    };
+    ui.add_space(6.0);
+    let frame = Frame::group(ui.style()).inner_margin(Margin::same(16));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width().min(640.0));
+        ui.heading(format!("Slipstream {} is available", release.version));
+        if !release.notes.is_empty() {
+            ui.add(Label::new(&release.notes).wrap());
+        }
+        ui.add_space(6.0);
+        if let Some(part) = part {
+            ui.add(egui::ProgressBar::new(part).text("Downloading"));
+            return;
+        }
+        ui.horizontal(|ui| {
+            if main_button(ui, "Update and restart").clicked()
+                && let Some(updater) = controller.updater()
+            {
+                updater.install();
+            }
+            ui.label("Clears the replay, so save what you need first.");
+        });
+        if let UpdateState::Failed(reason, _) = &state {
+            let colour = ui.visuals().error_fg_color;
+            ui.add(
+                Label::new(RichText::new(format!("Not updated: {reason}")).color(colour)).wrap(),
+            );
+        }
+    });
+    ui.add_space(10.0);
 }
 
 fn resolution_name(resolution: &Resolution) -> String {

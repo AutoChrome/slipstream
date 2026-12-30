@@ -16,10 +16,12 @@ use slipstream_core::Ticks;
 use slipstream_core::config::Config;
 use slipstream_engine::State;
 use slipstream_project::Project;
+use slipstream_update::Release;
 
 use crate::clips;
 use crate::controller::{Controller, UiMessage};
 use crate::theme;
+use crate::updater::UpdateState;
 use crate::window::{Closed, Window};
 
 struct Setup {
@@ -37,6 +39,7 @@ impl Setup {
         let mut config = Config::default();
         config.output.directory = Some(dir.path().join("clips"));
         config.output.notify = false;
+        config.updates.automatic = false;
         // Other tests cover sound. This one need not listen in.
         config.audio.system = false;
         config.audio.microphone = false;
@@ -204,6 +207,40 @@ fn replay_clips_and_settings_work() {
     assert_eq!(saved.hotkeys.save_recent.to_string(), "Ctrl+Shift+F8");
     settle(&mut harness, 1_500);
     assert_eq!(controller.status().state, State::Recording);
+
+    // An update is offered, but not in the middle of a recording.
+    let release = Release::describe(
+        "9.8.7".parse().unwrap(),
+        b"new",
+        "- Text titles in the editor\n- Starts faster",
+    );
+    let updater = controller.updater().unwrap();
+    updater.pretend(UpdateState::Available(release.clone()));
+    harness.run_steps(2);
+    let replay = harness.get_by_role_and_label(Role::Button, "Replay");
+    replay.click();
+    harness.run_steps(4);
+    click(&mut harness, "Update to 9.8.7");
+    harness.get_by_label("Slipstream 9.8.7 is available");
+    settle(&mut harness, 300);
+    picture(&mut harness, "update.png");
+    click(&mut harness, "Record");
+    wait_for(&mut harness, "recording", |h| {
+        h.query_by_label_contains("Recording,").is_some()
+    });
+    click(&mut harness, "Update and restart");
+    wait_for(&mut harness, "refusal", |h| {
+        h.query_by_label("Not updated: finish your recording or export first")
+            .is_some()
+    });
+    assert!(!controller.wants_restart());
+    harness.get_by_label_contains("Stop 0:0").click();
+    harness.run_steps(2);
+    wait_for(&mut harness, "end of the recording", |h| {
+        h.query_by_label("Record").is_some()
+    });
+    updater.pretend(UpdateState::UpToDate);
+    harness.run_steps(2);
 
     // Pause and start again.
     let replay = harness.get_by_role_and_label(Role::Button, "Replay");

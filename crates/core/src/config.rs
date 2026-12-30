@@ -22,6 +22,7 @@ pub struct Config {
     pub buffer: Buffer,
     pub output: Output,
     pub hotkeys: Hotkeys,
+    pub updates: Updates,
     /// Allows more detail in the log. Off by default for privacy.
     pub debug_logging: bool,
 }
@@ -104,6 +105,20 @@ pub struct Hotkeys {
     pub save_recent: Hotkey,
     pub save_recent_secs: u32,
     pub toggle_recording: Hotkey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    /// Ask GitHub once a day whether there is a new version. Nothing is
+    /// installed without asking the user.
+    pub automatic: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self { automatic: true }
+    }
 }
 
 impl Default for Capture {
