@@ -271,6 +271,14 @@ fn replay_clips_and_settings_work() {
     let top = |label| harness.get_by_label(label).rect().top();
     assert!(top("Updates") < top("Memory"));
     picture(&mut harness, "settings-top.png");
+    harness.get_by_label("Show licences").scroll_to_me();
+    harness.run_steps(8);
+    click(&mut harness, "Show licences");
+    harness.get_by_label_contains("the work of many others");
+    picture(&mut harness, "licences.png");
+    click(&mut harness, "Back to settings");
+    harness.get_by_label("Memory").scroll_to_me();
+    harness.run_steps(8);
     let menu = harness.get_by_role_and_label(Role::ComboBox, "Frames per second");
     menu.click();
     harness.run_steps(4);

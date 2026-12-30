@@ -299,6 +299,7 @@ change, and then handled like any other image. It has no reverse play.
 
 ```powershell
 cargo test --workspace
+python crates/app/make_licences.py             # after every change of Cargo.lock
 cargo test -p slipstream-mp4 --test ffmpeg -- --ignored   # needs ffmpeg
 cargo test -p slipstream-audio --test aac -- --ignored    # needs ffmpeg
 cargo test -p slipstream-update -- --ignored   # asks GitHub

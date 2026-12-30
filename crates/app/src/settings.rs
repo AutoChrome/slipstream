@@ -1,11 +1,12 @@
 //! The settings page.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{
     self, Button, Frame, Key, Label, Margin, Panel, PointerButton, RichText, ScrollArea, Slider,
-    TextEdit, Ui,
+    TextEdit, TextStyle, Ui,
 };
 use slipstream_audio::AudioSource;
 use slipstream_core::config::{AppMode, Apps, Codec, Config, MAX_BUFFER_SECS, Resolution};
@@ -51,6 +52,7 @@ pub struct SettingsPage {
     /// For choosing whose sound to record.
     sound_tiles: AppTiles,
     is_opening: bool,
+    shows_licences: bool,
     sound_devices: SoundDevices,
     old: Option<OldClips>,
 }
@@ -70,6 +72,7 @@ impl SettingsPage {
             app_tiles: AppTiles::default(),
             sound_tiles: AppTiles::default(),
             is_opening: false,
+            shows_licences: false,
             sound_devices: SoundDevices::default(),
             old: None,
         }
@@ -80,6 +83,7 @@ impl SettingsPage {
     pub fn open(&mut self, screen: Option<String>) {
         self.draft.capture.screen = screen;
         self.is_opening = true;
+        self.shows_licences = false;
         self.old = None;
     }
 
@@ -92,12 +96,36 @@ impl SettingsPage {
                 .frame(Frame::new().inner_margin(Margin::symmetric(0, 14)))
                 .show(ui, |ui| self.apply_bar(ui, controller, &config));
         }
+        if self.shows_licences {
+            return self.licences(ui);
+        }
         ui.label(RichText::new("Settings").font(bold(26.0)));
         let mut area = ScrollArea::vertical().auto_shrink(false);
         if std::mem::take(&mut self.is_opening) {
             area = area.vertical_scroll_offset(0.0);
         }
         area.show(ui, |ui| self.rows(ui, controller));
+    }
+
+    fn licences(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Licences").font(bold(26.0)));
+            if ui.button("Back to settings").clicked() {
+                self.shows_licences = false;
+            }
+        });
+        static LINES: LazyLock<Vec<&str>> =
+            LazyLock::new(|| include_str!("../assets/licences.txt").lines().collect());
+        let height = ui.text_style_height(&TextStyle::Body);
+        // Only what is in view is drawn, as there are thousands of lines.
+        ScrollArea::vertical()
+            .id_salt("licences")
+            .auto_shrink(false)
+            .show_rows(ui, height, LINES.len(), |ui, rows| {
+                for line in &LINES[rows] {
+                    ui.add(Label::new(*line).extend());
+                }
+            });
     }
 
     fn rows(&mut self, ui: &mut Ui, controller: &Controller) {
@@ -334,6 +362,15 @@ impl SettingsPage {
             }
         });
 
+        self.shortcuts(ui, controller);
+        section(ui, "About", |ui| {
+            row(ui, "Open source parts", |ui| {
+                self.shows_licences |= ui.button("Show licences").clicked();
+            });
+        });
+    }
+
+    fn shortcuts(&mut self, ui: &mut Ui, controller: &Controller) {
         section(ui, "Shortcuts", |ui| {
             row(ui, "Save the last", |ui| {
                 let longest = self.draft.buffer.seconds.min(MAX_BUFFER_SECS);

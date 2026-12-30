@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - Record the sound of chosen apps only, so music and notifications stay out of clips
 - Keep voice chat, such as Discord, on a track of its own
@@ -11,6 +11,7 @@
 - Old clips can move to the Recycle Bin by themselves. This is off until you choose it in Settings
 - Remove background noise from your microphone, such as fans, hum and typing
 - Push to talk: record your microphone only while you hold a key or mouse button
+- See the licences of the open source parts in Settings, under About
 - Fixed: recording just as the replay went on after a pause also saved a tiny clip from before it
 - Fixed: a clip could not be renamed or deleted for a few seconds after it was shown
 - Fixed: text copied from other programs, such as a Discord webhook URL, could not be
