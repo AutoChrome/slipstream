@@ -495,3 +495,239 @@ fn a_video_can_be_edited_and_exported() {
     drop(harness);
     setup.controller.stop();
 }
+
+#[test]
+#[ignore = "needs ffmpeg and a GPU"]
+fn library_items_are_dropped_in_and_shared() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    controller.toggle_pause();
+    ffmpeg(
+        "-f lavfi -i testsrc2=s=1280x720:r=60:d=4 -f lavfi -i sine=f=300:d=4 -f lavfi -i sine=f=500:d=4 -map 0 -map 1 -map 2 -metadata:s:a:0 handler_name=System -metadata:s:a:1 handler_name=Microphone -pix_fmt yuv420p -c:v libx264 -g 60 -bf 0 -c:a aac",
+        &setup.clips().join("Raid.mp4"),
+    );
+    // A drawing of the user's own, clear except for a circle.
+    let png = setup.dir.path().join("Shocked.png");
+    ffmpeg(
+        "-f lavfi -i nullsrc=s=300x300,format=rgba,geq=r=250:g=220:b=40:a='if(lt(hypot(X-150\\,Y-150)\\,140)\\,255\\,0)' -frames:v 1",
+        &png,
+    );
+    let library = controller.library_folder();
+    slipstream_library::import(&library, slipstream_library::Kind::Memes, &png).unwrap();
+
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1360.0, 860.0));
+    click(&mut harness, "Clips");
+    settle(&mut harness, 600);
+    click(&mut harness, "Edit");
+    let on_timeline = |h: &Harness<'_>, name: &str| {
+        h.query_by_label(&format!("{name} on the timeline"))
+            .is_some()
+    };
+    wait_for(&mut harness, "clip", |h| on_timeline(h, "Raid"));
+
+    click(&mut harness, "Memes");
+    wait_for(&mut harness, "own meme", |h| {
+        h.query_by_label("Add Shocked to the timeline").is_some()
+    });
+    // Long enough to unpack the animations.
+    settle(&mut harness, 5_000);
+    picture(&mut harness, "memes.png");
+    click(&mut harness, "Add Shocked to the timeline");
+    wait_for(&mut harness, "meme", |h| on_timeline(h, "Shocked"));
+
+    click(&mut harness, "Sounds");
+    settle(&mut harness, 1_000);
+    let library = slipstream_library::list(&library, slipstream_library::Kind::Sounds);
+    let sound = &library[0].name;
+    // Plays silently in tests.
+    click(&mut harness, &format!("Listen to {sound}"));
+    settle(&mut harness, 200);
+    click(&mut harness, &format!("Add {sound} to the timeline"));
+    wait_for(&mut harness, "sound", |h| on_timeline(h, sound));
+    settle(&mut harness, 1_000);
+    picture(&mut harness, "tracks.png");
+    let file = setup.dir.path().join("projects").join("Raid.toml");
+    settle(&mut harness, 2_300);
+    let project = Project::load(&file).unwrap();
+    let track = project.layers.iter().find(|l| l.is_audio).unwrap();
+    assert_eq!(track.clips.len(), 1);
+    let mut all = project.layers.iter().flat_map(|l| &l.clips);
+    let meme = all.find(|c| c.media.is_image()).unwrap();
+    assert!((meme.look.scale - 0.4).abs() < 0.01);
+
+    // Export, and share the result.
+    click(&mut harness, "Export");
+    harness.get_all_by_label("Export").last().unwrap().click();
+    harness.run_steps(2);
+    wait_for(&mut harness, "finished export", |h| {
+        h.query_by_label("Export finished").is_some()
+    });
+    settle(&mut harness, 300);
+    picture(&mut harness, "export-finished.png");
+    click(&mut harness, "Share");
+    settle(&mut harness, 300);
+    harness.get_by_label("Webhook URL");
+    picture(&mut harness, "share-first.png");
+    click(&mut harness, "Add channel");
+    harness.get_by_label_contains("That is not a webhook URL");
+
+    let address = format!(
+        "https://discord.com/api/webhooks/123456789/{}",
+        "x".repeat(40)
+    );
+    let webhook = slipstream_publish::discord::Webhook::parse(&address).unwrap();
+    let channel = crate::accounts::Channel::new("#clips", &webhook);
+    controller
+        .change_accounts(|a| a.channels.push(channel))
+        .unwrap();
+    settle(&mut harness, 800);
+    harness.get_by_label("Post to Discord");
+    picture(&mut harness, "share-discord.png");
+    click(&mut harness, "YouTube");
+    settle(&mut harness, 200);
+    picture(&mut harness, "share-youtube.png");
+    click(&mut harness, "Set up direct upload");
+    settle(&mut harness, 200);
+    picture(&mut harness, "share-setup.png");
+    click(&mut harness, "Connect YouTube");
+    harness.get_by_label_contains("A client ID ends with");
+
+    // Opens no page and no folder in tests, but does make the file.
+    click(&mut harness, "TikTok");
+    settle(&mut harness, 200);
+    picture(&mut harness, "share-tiktok.png");
+    click(&mut harness, "Open TikTok's upload page");
+    wait_for(&mut harness, "end of sharing", |h| {
+        h.query_by_label("Over to TikTok").is_some()
+    });
+    settle(&mut harness, 200);
+    picture(&mut harness, "share-done.png");
+    click(&mut harness, "Done");
+    settle(&mut harness, 200);
+    assert!(controller.share_progress().is_none());
+    drop(harness);
+    controller.stop();
+}
+
+#[test]
+#[ignore = "needs ffmpeg and a GPU"]
+fn clips_are_filtered() {
+    let setup = Setup::new();
+    setup.controller.toggle_pause();
+    let clips = setup.clips();
+    for (name, seconds, app) in [
+        ("Short fight", 5, "RuneLite"),
+        ("Long fight", 45, "RuneLite"),
+        ("Talk", 6, "Discord"),
+        ("Old one", 7, ""),
+    ] {
+        let path = clips.join(name).with_extension("mp4");
+        let source = format!(
+            "-f lavfi -i testsrc2=s=640x360:r=10:d={seconds} -pix_fmt yuv420p -c:v libx264 -g 10"
+        );
+        ffmpeg(&source, &path);
+        let mut file = std::fs::File::options().append(true).open(&path).unwrap();
+        slipstream_mp4::append_app_name(&mut file, app).unwrap();
+        if name == "Old one" {
+            let before = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
+            file.set_modified(before).unwrap();
+        }
+    }
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 860.0));
+    click(&mut harness, "Clips");
+    settle(&mut harness, 1_500);
+    picture(&mut harness, "filters.png");
+    let shown = |h: &Harness<'_>| {
+        let all = ["Short fight", "Long fight", "Talk", "Old one"];
+        let shown = all.into_iter().filter(|n| h.query_by_label(n).is_some());
+        shown.collect::<Vec<_>>()
+    };
+    let choose = |h: &mut Harness<'_>, menu: &str, entry: &str| {
+        h.get_by_role_and_label(Role::ComboBox, menu).click();
+        h.run_steps(4);
+        h.get_all_by_label(entry).last().unwrap().click();
+        h.run_steps(4);
+    };
+    assert_eq!(shown(&harness).len(), 4);
+    choose(&mut harness, "Application", "RuneLite");
+    assert_eq!(shown(&harness), ["Short fight", "Long fight"]);
+    choose(&mut harness, "Length", "Under 30 s");
+    assert_eq!(shown(&harness), ["Short fight"]);
+    picture(&mut harness, "filtered.png");
+    choose(&mut harness, "Date", "Older");
+    assert!(shown(&harness).is_empty());
+    harness.get_by_label_contains("No clip matches");
+    click(&mut harness, "Clear");
+    assert_eq!(shown(&harness).len(), 4);
+    choose(&mut harness, "Date", "Older");
+    assert_eq!(shown(&harness), ["Old one"]);
+    click(&mut harness, "Clear");
+    choose(&mut harness, "Application", "Unknown application");
+    assert_eq!(shown(&harness), ["Old one"]);
+    drop(harness);
+    setup.controller.stop();
+}
+
+#[test]
+#[ignore = "records the screen for a few seconds, and needs a GPU"]
+fn recording_can_wait_for_the_charger() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    let power = |has_battery, on_battery| slipstream_shell::PowerSource {
+        has_battery,
+        on_battery,
+    };
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 1300.0));
+    let is = |state: State| move |_: &Harness<'_>| controller.status().state == state;
+
+    // Without a battery there is nothing to choose.
+    controller.power_changed(power(false, false));
+    click(&mut harness, "Settings");
+    let menu = "When to record";
+    assert!(harness.query_by_label(menu).is_none());
+    controller.power_changed(power(true, false));
+    harness.run_steps(3);
+    harness.get_by_role_and_label(Role::ComboBox, menu).click();
+    harness.run_steps(4);
+    click(&mut harness, "Only when plugged in");
+    settle(&mut harness, 200);
+    picture(&mut harness, "power.png");
+    click(&mut harness, "Apply changes");
+    assert!(Config::load(&setup.config).unwrap().power.only_plugged_in);
+    wait_for(&mut harness, "replay", is(State::Recording));
+
+    // Unplugging finishes a recording, and nothing starts until plugged in.
+    let recorded = clips::list(&setup.clips()).len();
+    controller.toggle_recording_now();
+    settle(&mut harness, 1_500);
+    controller.power_changed(power(true, true));
+    wait_for(&mut harness, "pause", is(State::Paused));
+    wait_for(&mut harness, "recording", |_| {
+        clips::list(&setup.clips()).len() == recorded + 1
+    });
+    controller.toggle_pause();
+    controller.toggle_recording_now();
+    settle(&mut harness, 500);
+    assert_eq!(controller.status().state, State::Paused);
+    let replay = harness.get_by_role_and_label(Role::Button, "Replay");
+    replay.click();
+    harness.run_steps(4);
+    harness.get_by_label_contains("runs on battery");
+    assert!(harness.query_by_label("Resume").is_none());
+    picture(&mut harness, "on-battery.png");
+    controller.power_changed(power(true, false));
+    wait_for(&mut harness, "replay", is(State::Recording));
+
+    // A pause of the user's own is respected.
+    controller.toggle_pause();
+    wait_for(&mut harness, "pause", is(State::Paused));
+    controller.power_changed(power(true, true));
+    controller.power_changed(power(true, false));
+    settle(&mut harness, 500);
+    assert_eq!(controller.status().state, State::Paused);
+    drop(harness);
+    controller.stop();
+}

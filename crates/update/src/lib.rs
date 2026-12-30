@@ -1,18 +1,17 @@
 //! Finds, checks and installs new versions of Slipstream.
 //!
-//! This is the only crate that uses the network. It downloads two files from
-//! the project's releases on GitHub, and sends nothing about the user or the
-//! PC. A release is only trusted if it is signed with the key that belongs to
+//! It downloads two files from the project's releases on GitHub, and sends
+//! nothing about the user or the PC. A release is only trusted if it is signed with the key that belongs to
 //! [`PUBLIC_KEY`], so whoever controls the server or the connection cannot
 //! make Slipstream run something else.
 
-mod http;
 mod install;
 mod release;
 
-pub use http::fetch;
 pub use install::{go_back, start, swap};
 pub use release::{PUBLIC_KEY, Release, Version, sign};
+
+use slipstream_net::{NetError, fetch};
 
 /// Larger than any release will be.
 const MAX_PROGRAM_BYTES: u64 = 200 << 20;
@@ -27,21 +26,30 @@ pub const SETUP: &str = "slipstream-setup.exe";
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
     #[error("GitHub could not be reached")]
-    Network(#[source] windows::core::Error),
+    Network(#[source] NetError),
     #[error("GitHub answered with error {0}")]
     Status(u32),
     #[error("the download took too long")]
     TooSlow,
     #[error("the download is larger than it should be")]
     TooLarge,
-    #[error("the address is not valid")]
-    Address,
     #[error("the release is not signed by Slipstream's author")]
     Signature,
     #[error("the release description is not valid")]
     Manifest,
     #[error("the download is damaged")]
     Damaged,
+}
+
+impl From<NetError> for UpdateError {
+    fn from(e: NetError) -> Self {
+        match e {
+            NetError::Status(status) => Self::Status(status),
+            NetError::TooSlow => Self::TooSlow,
+            NetError::TooLarge => Self::TooLarge,
+            e => Self::Network(e),
+        }
+    }
 }
 
 /// Looks up the newest release, and returns it if it is newer than `current`.

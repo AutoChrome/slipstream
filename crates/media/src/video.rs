@@ -1,12 +1,13 @@
 use std::path::Path;
 
 use slipstream_core::Ticks;
-use slipstream_win::{Device, Nv12Texture};
+use slipstream_win::{BgraTexture, Device, Nv12Texture};
 use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::{Interface, Result};
 
 use crate::MediaError;
+use crate::image::{StillReader, is_image};
 use crate::reader::{Reader, open, tracks, with_bytes};
 
 /// Further ahead than this, it is quicker to jump than to decode on.
@@ -29,6 +30,20 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
+    /// Of an image without any of the peculiarities of video.
+    pub fn plain(width: u32, height: u32) -> Self {
+        Self {
+            coded: (width, height),
+            x: 0,
+            y: 0,
+            width,
+            height,
+            turns: 0,
+            is_601: false,
+            is_full_range: true,
+        }
+    }
+
     pub fn upright_size(self) -> (u32, u32) {
         if self.turns % 2 == 1 {
             (self.height, self.width)
@@ -77,9 +92,15 @@ pub(crate) fn shape(format: &IMFMediaType) -> Result<Shape> {
     }
 }
 
+pub(crate) enum Pixels {
+    Nv12(Nv12Texture),
+    /// With its colours multiplied by its alpha.
+    Bgra(BgraTexture),
+}
+
 /// One image, on the GPU. Valid until the reader moves on.
 pub struct VideoFrame {
-    pub(crate) texture: Nv12Texture,
+    pub(crate) texture: Pixels,
     pub(crate) shape: Shape,
     pub pts: Ticks,
 }
@@ -88,6 +109,37 @@ impl VideoFrame {
     /// Size as it should be seen, upright.
     pub fn size(&self) -> (u32, u32) {
         self.shape.upright_size()
+    }
+}
+
+/// Shows videos, images and animations.
+pub enum PictureReader {
+    Video(Box<VideoReader>),
+    Still(StillReader),
+}
+
+impl PictureReader {
+    pub fn open(path: &Path, device: &Device) -> std::result::Result<Self, MediaError> {
+        if is_image(path) {
+            return StillReader::open(path, device).map(Self::Still);
+        }
+        VideoReader::open(path, device).map(|r| Self::Video(Box::new(r)))
+    }
+
+    /// The image shown at `time`.
+    pub fn frame_at(&mut self, time: Ticks) -> Result<Option<&VideoFrame>> {
+        match self {
+            Self::Video(reader) => reader.frame_at(time),
+            Self::Still(reader) => reader.frame_at(time),
+        }
+    }
+
+    /// Some image near `time`, which is quicker.
+    pub fn frame_near(&mut self, time: Ticks) -> Result<Option<&VideoFrame>> {
+        match self {
+            Self::Video(reader) => reader.frame_near(time),
+            Self::Still(reader) => reader.frame_at(time),
+        }
     }
 }
 
@@ -210,10 +262,9 @@ impl VideoReader {
         // SAFETY: asks for the first buffer, which every sample has.
         let buffer = unsafe { sample.GetBufferByIndex(0)? };
         let texture = if let Ok(buffer) = buffer.cast::<IMFDXGIBuffer>() {
-            let reusable = self.shown.take().filter(|f| f.texture.size() == size);
-            let target = match reusable {
-                Some(frame) => frame.texture,
-                None => self.device.nv12_target(size.0, size.1)?,
+            let target = match self.shown.take().map(|f| f.texture) {
+                Some(Pixels::Nv12(texture)) if texture.size() == size => texture,
+                _ => self.device.nv12_target(size.0, size.1)?,
             };
             let area = D3D11_BOX {
                 left: shape.x,
@@ -251,7 +302,7 @@ impl VideoReader {
             self.device.nv12_texture(size.0, size.1, &pixels)?
         };
         self.shown = Some(VideoFrame {
-            texture,
+            texture: Pixels::Nv12(texture),
             shape,
             pts,
         });

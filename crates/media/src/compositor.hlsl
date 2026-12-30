@@ -5,10 +5,12 @@ cbuffer Settings : register(b0)
     float4 key;     // Key colour as Cb and Cr, then where it starts and ends.
     float4 look;    // Brightness, contrast, saturation, opacity.
     float4 options; // Spill, is BT.601, is full range, quarter turns.
+    float4 kind;    // Has colours of its own rather than those of video.
 };
 
 Texture2D<float> luma : register(t0);
 Texture2D<float2> chroma : register(t1);
+Texture2D<float4> picture : register(t2);
 SamplerState smooth_sampler : register(s0);
 
 struct Corner
@@ -43,6 +45,14 @@ float4 pixel(Corner corner) : SV_Target
     }
 
     float alpha = look.w;
+    if (kind.x > 0.5)
+    {
+        float4 own = picture.Sample(smooth_sampler, corner.at);
+        float3 plain = own.a > 0 ? saturate(own.rgb / own.a) : 0;
+        y = dot(plain, float3(0.2126, 0.7152, 0.0722));
+        c = float2((plain.b - y) / 1.8556, (plain.r - y) / 1.5748);
+        alpha *= own.a;
+    }
     if (key.w > 0)
     {
         float distance_to_key = distance(c, key.xy);

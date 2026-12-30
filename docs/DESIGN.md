@@ -1,13 +1,15 @@
 # Slipstream design
 
 A Windows replay recorder with a video editor. Replay footage is held in RAM and
-only written to disk when asked. Clips never leave this computer.
+only written to disk when asked. Clips leave this computer only when the user shares
+one.
 
 ## Rules that must not be broken
 
-- Only `update` uses the network, and only to download releases from GitHub over
-  HTTPS. It sends nothing about the user, the PC or the clips. There is no
-  telemetry. Media Foundation is started with `MFSTARTUP_NOSOCKET`, and output to
+- Only `update` and `publish` use the network, through `net` and over HTTPS. `update`
+  downloads releases from GitHub and sends nothing about the user, the PC or the
+  clips. `publish` sends a clip only after the user has pressed the button for it.
+  There is no telemetry. Media Foundation is started with `MFSTARTUP_NOSOCKET`, and output to
   network shares is refused.
 - Nothing downloaded is run, or even written to disk, before its signature and
   hash are checked. Nothing is installed without asking the user.
@@ -16,6 +18,7 @@ only written to disk when asked. Clips never leave this computer.
 - The editor never changes the clips it uses.
 - `unsafe` is limited to crates that call Windows, and every block has a
   `// SAFETY:` comment (enforced by clippy). All other crates forbid it.
+- Keys to other sites are stored encrypted, and never logged or shown.
 - Logs never contain window titles, audio levels or file contents.
 
 ## Crates
@@ -33,7 +36,10 @@ only written to disk when asked. Clips never leave this computer.
 | `media` | Decoding, layering images on the GPU, playing sound | Yes |
 | `engine` | Video pipeline, frame pacing, replay service, saving and recording | Forbidden |
 | `editor` | Preview, playback, thumbnails, sound mixing and export | Forbidden |
-| `shell` | Tray icon, hotkeys, notifications, single instance, file pickers, Recycle Bin | Yes |
+| `shell` | Tray icon, hotkeys, notifications, single instance, file pickers, Recycle Bin, power, encryption | Yes |
+| `library` | Sound effects and memes, built in and the user's own | Forbidden |
+| `net` | Downloads and uploads through WinHTTP | Yes |
+| `publish` | Discord and YouTube | Forbidden |
 | `update` | Finding, checking and installing new versions | Yes |
 | `app` | The program itself: window, settings and editor page | Forbidden |
 | `tools/encoder-probe` | Tests a PC's encoders | Forbidden |
@@ -169,13 +175,42 @@ Windows' reader has habits that `media` corrects, each guarded by a test:
 - The running program is renamed to `slipstream.previous.exe`, and the new one takes
   its place. If the new one ends with an error within six seconds, the old one is
   put back and started.
-- An update waits until recordings and exports have ended.
+- An update waits until recordings, exports and uploads have ended.
 - New settings need a default, as older files lack them. Older versions refuse files
   with settings they do not know, so going back by hand resets the settings.
 
 To publish a version, describe it in `CHANGELOG.md`, commit, and run
 `cargo run -p release -- 0.2.0`. That sets the version, runs the checks, builds,
 signs, tags, pushes and publishes. With `--dry-run` it publishes nothing.
+
+## Sharing
+
+- Sites play only the first sound track, so clips with several are mixed into one
+  first. The picture is copied where possible. The clip itself is never changed.
+- Discord: a multipart request to a webhook. Only addresses of Discord's own webhooks
+  are accepted, and mentions are off. If a clip is over the limit (20, 50 or 100 MB)
+  or not H.264, `editor::plan` works out a size, rate and quality that fit.
+- YouTube: OAuth with PKCE through the user's browser and a temporary address on
+  127.0.0.1, asking only for `youtube.upload`. Uploads are resumable, in pieces of
+  16 MB. The user registers the app with Google, because an ID shared by everybody
+  would need Google's approval and share one daily quota.
+- TikTok needs an approved app and a secret that an open program cannot keep, so its
+  upload page is opened instead. The copy for it is in the folder `To upload`.
+- `accounts`, beside the settings, is encrypted by Windows (DPAPI) for this user.
+- Temporary copies are in the folder `sharing`, and are deleted afterwards.
+
+## Clips and their application
+
+The name of the program in front, from its file's description, is noted at every
+keyframe. The most frequent one goes into a `uuid` box at the end of the file, which
+players skip. Window titles are never used, as they can be private.
+
+## Power
+
+Windows tells the tray's window when the charger is plugged in or out. If the user
+wants to record only when plugged in, the replay then pauses, a recording is finished
+and kept, and the replay starts afresh later. The choice is shown only on devices
+with a battery.
 
 ## Milestones
 
@@ -193,7 +228,8 @@ signs, tags, pushes and publishes. With `--dry-run` it publishes nothing.
 | M9 | Hardening, 24-hour run, AMD test | |
 
 Stage 2, the editor, is done: layers, cuts, trimming, speed, sound levels, fades,
-colours, green screen and export. It has no text, still images or reverse play.
+colours, green screen and export. Also audio tracks, images, and libraries of sounds and memes.
+It has no text or reverse play.
 
 ## Commands
 

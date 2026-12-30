@@ -25,11 +25,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON, IDI_APPLICATION,
-    IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
-    SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY,
-    WM_NULL, WNDCLASSW,
+    IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG,
+    PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
+    SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_NULL,
+    WM_POWERBROADCAST, WNDCLASSW,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
@@ -52,6 +53,8 @@ pub enum Action {
     ToggleRecording,
     TogglePause,
     Quit,
+    /// Not from the user: the charger may have been plugged in or unplugged.
+    PowerChanged,
 }
 
 /// The menu's order. An entry's command number is its position here plus one.
@@ -302,6 +305,13 @@ extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             }
         }
         WM_SHOW => perform(Action::Open),
+        WM_POWERBROADCAST => {
+            if [PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC].contains(&(w.0 as u32)) {
+                perform(Action::PowerChanged);
+            }
+            // Agrees to whatever Windows asked.
+            return LRESULT(1);
+        }
         // The low word of `l` is the event, in version 4 of the protocol.
         WM_TRAY => match l.0 as u32 & 0xFFFF {
             NIN_SELECT | NIN_BALLOONUSERCLICK => perform(Action::Open),
@@ -504,6 +514,7 @@ fn show_menu(window: HWND) {
                 Action::TogglePause if state.can_pause => "Pause replay",
                 Action::TogglePause => "Resume replay",
                 Action::Quit => "Quit",
+                Action::PowerChanged => continue,
             };
             if matches!(
                 action,

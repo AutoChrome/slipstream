@@ -2,17 +2,19 @@
 //! sound. Everything is done by what comes with Windows.
 
 mod compositor;
+mod image;
 mod probe;
 mod reader;
 mod sound;
 mod speaker;
 mod video;
 
+pub use self::image::is_image;
 pub use compositor::{Compositor, Sprite};
 pub use probe::probe;
 pub use sound::SoundReader;
 pub use speaker::Speaker;
-pub use video::{VideoFrame, VideoReader};
+pub use video::{PictureReader, VideoFrame, VideoReader};
 
 /// All sound is handled as pairs of samples, left and right, at this rate.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -26,6 +28,10 @@ pub enum MediaError {
     Unsupported(slipstream_win::Error),
     #[error("the file contains neither video nor sound")]
     Empty,
+    #[error("the image is damaged: {0}")]
+    Image(#[from] ::image::ImageError),
+    #[error("the image is too large")]
+    TooLarge,
     #[error("only files on this computer can be used")]
     NotLocal,
     #[error("the graphics card reported a problem: {0}")]

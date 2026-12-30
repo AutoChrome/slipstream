@@ -8,12 +8,17 @@ publish.workspace = true
 
 [dependencies]
 eframe.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 slipstream-buffer.workspace = true
 slipstream-capture.workspace = true
 slipstream-core.workspace = true
 slipstream-editor.workspace = true
 slipstream-engine.workspace = true
+slipstream-library.workspace = true
+slipstream-mp4.workspace = true
 slipstream-project.workspace = true
+slipstream-publish.workspace = true
 slipstream-shell.workspace = true
 slipstream-update.workspace = true
 slipstream-win.workspace = true

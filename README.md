@@ -3,9 +3,26 @@
 A replay recorder and video editor for Windows 11, written in Rust. It keeps the
 last minutes of your screen in memory, and saves them when you press a shortcut.
 
-Your recordings never leave your PC. Slipstream has no telemetry and no account. It
-goes online for one thing: asking GitHub once a day whether there is a new version.
-You can turn that off in Settings.
+Your recordings stay on your PC unless you share one. Slipstream has no telemetry and
+no account. It goes online for two things: asking GitHub once a day whether there is a
+new version, which you can turn off in Settings, and sending a clip when you press the
+button for it.
+
+## Sharing
+
+The Share button on a clip, or after an export, offers:
+
+- **Discord:** posts to a channel through a webhook that you create there. Clips over
+  the size limit are posted as a smaller copy.
+- **YouTube:** opens the upload page with the file at hand. With an app of your own,
+  registered with Google, Slipstream uploads directly.
+- **TikTok:** opens the upload page with the file at hand. TikTok lets only approved
+  apps upload directly.
+
+Webhooks and YouTube access are stored encrypted, for your Windows account only.
+
+Clips saved by Slipstream contain the name of the application they show, such as
+"RuneLite", so you can filter by it. Whoever gets the file can read that name.
 
 ## Install
 

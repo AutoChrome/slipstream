@@ -9,10 +9,10 @@ publish.workspace = true
 ed25519-dalek.workspace = true
 serde.workspace = true
 sha2.workspace = true
+slipstream-net.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-windows = { workspace = true, features = ["Win32_Networking_WinHttp"] }
 
 [lints]
 workspace = true

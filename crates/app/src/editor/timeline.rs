@@ -4,24 +4,26 @@ use std::path::PathBuf;
 
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Painter, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui,
-    Vec2, WidgetInfo, pos2, vec2,
+    WidgetInfo, pos2, vec2,
 };
 use slipstream_core::Ticks;
 use slipstream_editor::{Size, WAVE_RATE};
-use slipstream_project::{Clip, ClipId, Edge, History, Project, snap};
+use slipstream_project::{Clip, ClipId, Edge, History, Project, VOLUMES, snap};
 
 use super::inspector::times;
 use super::{CLIP_BLUE, Dragged};
 use crate::format;
 use crate::icons::{self, Icon};
 use crate::theme::{DEEP_BLUE, PALE_BLUE, WHITE, YELLOW, bold, regular};
-use crate::widgets::within;
+use crate::widgets::{name_column, within};
 use crate::window::App;
 
 /// Width of the buttons beside each layer.
-const HEADS: f32 = 74.0;
+const HEADS: f32 = 132.0;
 const RULER: f32 = 26.0;
 const ROW: f32 = 74.0;
+/// Height of a track for sound only.
+const AUDIO_ROW: f32 = 60.0;
 const GAP: f32 = 4.0;
 const TITLE: f32 = 18.0;
 const WAVE: f32 = 20.0;
@@ -69,6 +71,34 @@ impl Default for View {
             stuck: None,
         }
     }
+}
+
+/// A layer and where it is drawn, below the top of the first one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Row {
+    layer: usize,
+    top: f32,
+    height: f32,
+}
+
+/// Pictures with the front one on top, and then the sound.
+fn rows(project: &Project) -> Vec<Row> {
+    let layers = || project.layers.iter().enumerate();
+    let pictures = layers().rev().filter(|(_, l)| !l.is_audio);
+    let sounds = layers().filter(|(_, l)| l.is_audio);
+    let mut top = 0.0;
+    pictures
+        .chain(sounds)
+        .map(|(layer, l)| {
+            let height = if l.is_audio { AUDIO_ROW } else { ROW };
+            top += height;
+            Row {
+                layer,
+                top: top - height,
+                height,
+            }
+        })
+        .collect()
 }
 
 fn ticks(seconds: f64) -> Ticks {
@@ -129,8 +159,8 @@ impl View {
             pos2(lanes.left(), whole.top()),
             pos2(lanes.right(), lanes.top()),
         );
-        let count = project.layers.len();
-        let content = count as f32 * ROW + 24.0;
+        let rows = rows(&project);
+        let content = rows.last().map_or(0.0, |r| r.top + r.height) + 24.0;
         self.scroll(ui, whole, lanes, content);
         if is_playing {
             let x = self.x(lanes, self.time);
@@ -162,13 +192,13 @@ impl View {
         }
 
         let top = lanes.top() + GAP - self.down;
-        let row_top = move |layer: usize| top + (count - 1 - layer) as f32 * ROW;
         let clip_to = ui.painter().with_clip_rect(lanes);
         self.stuck = None;
-        for (n, layer) in project.layers.iter().enumerate() {
+        for place in &rows {
+            let layer = &project.layers[place.layer];
             let row = Rect::from_min_size(
-                pos2(lanes.left(), row_top(n)),
-                vec2(lanes.width(), ROW - GAP),
+                pos2(lanes.left(), top + place.top),
+                vec2(lanes.width(), place.height - GAP),
             );
             if row.bottom() < lanes.top() || row.top() > lanes.bottom() {
                 continue;
@@ -192,7 +222,7 @@ impl View {
                 self.handle(ui, lanes, shape, clip, history, selected);
             }
         }
-        self.receive(ui, lanes, count, dropped, &clip_to);
+        self.receive(ui, app, lanes, &rows, dropped, &clip_to);
 
         // The marker, over everything.
         self.paint_ruler(ui, ruler);
@@ -217,7 +247,7 @@ impl View {
             clip_to.vline(x, lanes.y_range(), Stroke::new(1.5, YELLOW));
         }
 
-        self.heads(ui, whole, lanes, history, &project, row_top);
+        self.heads(ui, whole, lanes, history, &project, &rows, top);
         self.overview(ui, whole, lanes, &project);
         ui.advance_cursor_after_rect(whole);
     }
@@ -293,7 +323,11 @@ impl View {
         {
             let start = self.time_at(lanes, at.x) - held;
             let start = self.stick(ui, history.project(), clip, start, clip.length());
-            let layer = self.layer_at(lanes, at.y, history.project().layers.len());
+            let rows = rows(history.project());
+            // One added since the drag began is used again.
+            let layer = self
+                .layer_at(lanes, at.y, &rows, clip.picture().is_some())
+                .min(layers);
             history.adjust("move", |p| {
                 p.move_to(moved, layer, start);
                 while p.layers.len() > layers && p.layers.last().is_some_and(|l| l.clips.is_empty())
@@ -368,18 +402,33 @@ impl View {
         best.map_or(start, |(_, by)| start + by)
     }
 
-    /// The layer at a height. Above the top one, it is a new one.
-    fn layer_at(&self, lanes: Rect, y: f32, count: usize) -> usize {
-        let row = ((y - lanes.top() - GAP + self.down) / ROW).floor() as isize;
-        (count as isize - 1 - row).clamp(0, count as isize) as usize
+    /// The layer at a height. Pictures get a new one above the others, and
+    /// sound gets one below them.
+    fn layer_at(&self, lanes: Rect, y: f32, rows: &[Row], has_picture: bool) -> usize {
+        let y = y - lanes.top() - GAP + self.down;
+        let new = rows.len();
+        if y < 0.0 {
+            return if has_picture {
+                new
+            } else {
+                rows.first().map_or(new, |r| r.layer)
+            };
+        }
+        let found = rows.iter().find(|r| y < r.top + r.height);
+        match (found, rows.last()) {
+            (Some(row), _) => row.layer,
+            (None, Some(last)) if has_picture => last.layer,
+            _ => new,
+        }
     }
 
     /// Takes a clip dragged from the list.
     fn receive(
         &self,
         ui: &Ui,
+        app: &App<'_>,
         lanes: Rect,
-        count: usize,
+        rows: &[Row],
         dropped: &mut Option<(PathBuf, usize, Ticks)>,
         painter: &Painter,
     ) {
@@ -389,13 +438,20 @@ impl View {
         else {
             return;
         };
-        if !egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx()) {
+        let Some(dragged) = egui::DragAndDrop::payload::<Dragged>(ui.ctx()) else {
             return;
-        }
-        let layer = self.layer_at(lanes, at.y, count);
+        };
+        let media = app.thumbnails.media(&dragged.0);
+        let has_picture = !matches!(media, Some(Ok(m)) if m.picture.is_none());
+        let layer = self.layer_at(lanes, at.y, rows, has_picture);
         let time = self.time_at(lanes, at.x).max(Ticks::ZERO);
-        let top = lanes.top() + GAP + (count as f32 - 1.0 - layer as f32) * ROW - self.down;
-        let mark = Rect::from_min_size(pos2(at.x, top), vec2(4.0, ROW - GAP));
+        let (top, height) = match rows.iter().find(|r| r.layer == layer) {
+            Some(row) => (row.top, row.height),
+            None if has_picture => (-ROW, ROW),
+            None => (rows.last().map_or(0.0, |r| r.top + r.height), AUDIO_ROW),
+        };
+        let top = lanes.top() + GAP + top - self.down;
+        let mark = Rect::from_min_size(pos2(at.x, top), vec2(4.0, height - GAP));
         painter.rect_filled(mark, 2.0, YELLOW);
         if ui.input(|i| i.pointer.any_released())
             && let Some(dragged) = egui::DragAndDrop::take_payload::<Dragged>(ui.ctx())
@@ -425,14 +481,14 @@ impl View {
         painter.rect_filled(title, 4.0, CLIP_BLUE);
         let is_missing = matches!(app.thumbnails.media(&clip.media.path), Some(Err(_)));
 
-        let has_sound = !clip.sounds.is_empty();
-        let wave_height = match (has_sound, clip.media.picture) {
+        let has_sound = clip.used_sounds().next().is_some();
+        let wave_height = match (has_sound, clip.picture()) {
             (false, _) => 0.0,
             (true, None) => shape.height() - TITLE,
             (true, Some(_)) => WAVE,
         };
         let wave = Rect::from_min_max(pos2(shape.left(), shape.bottom() - wave_height), shape.max);
-        if let Some(picture) = clip.media.picture
+        if let Some(picture) = clip.picture()
             && !is_missing
         {
             let strip = Rect::from_min_max(
@@ -469,6 +525,9 @@ impl View {
 
         let name = clip.media.path.file_stem().unwrap_or_default();
         let mut text = name.to_string_lossy().into_owned();
+        if let Some(track) = clip.track.and_then(|n| clip.media.sounds.get(n)) {
+            text = format!("{track}, {text}");
+        }
         if is_missing {
             text = format!("File missing: {text}");
         }
@@ -510,7 +569,11 @@ impl View {
                 vec2(width, strip.height()),
             );
             let time = clip.from.as_secs_f64() + n as f64 * covered;
-            let time = ticks((time / grid).floor() * grid);
+            let time = if clip.media.is_image() {
+                Ticks::ZERO
+            } else {
+                ticks((time / grid).floor() * grid)
+            };
             if let Some(image) = app.thumbnails.frame(&clip.media.path, time, Size::Strip) {
                 let texture = app.textures.get(ui.ctx(), &image);
                 let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -522,9 +585,7 @@ impl View {
     fn paint_wave(&self, app: &App<'_>, painter: &Painter, area: Rect, visible: Rect, clip: &Clip) {
         const STEP: f32 = 2.0;
         let heard: Vec<_> = clip
-            .sounds
-            .iter()
-            .enumerate()
+            .used_sounds()
             .filter(|(_, s)| !s.muted && s.volume > 0.0)
             .map(|(n, s)| (app.thumbnails.wave(&clip.media.path, n), s.volume))
             .collect();
@@ -577,7 +638,11 @@ impl View {
         }
     }
 
-    /// The buttons beside each layer.
+    /// The buttons and the volume beside each layer.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is used once, by one caller"
+    )]
     fn heads(
         &self,
         ui: &mut Ui,
@@ -585,44 +650,74 @@ impl View {
         lanes: Rect,
         history: &mut History,
         project: &Project,
-        row_top: impl Fn(usize) -> f32,
+        rows: &[Row],
+        top: f32,
     ) {
         let column = Rect::from_min_max(
             pos2(whole.left(), lanes.top()),
             pos2(lanes.left(), lanes.bottom()),
         );
-        for (n, layer) in project.layers.iter().enumerate() {
+        for row in rows {
+            let n = row.layer;
+            let layer = &project.layers[n];
+            let number = project.layers[..=n]
+                .iter()
+                .filter(|l| l.is_audio == layer.is_audio)
+                .count();
+            let name = if layer.is_audio {
+                format!("audio track {number}")
+            } else {
+                format!("layer {number}")
+            };
             let rect = Rect::from_min_size(
-                pos2(whole.left() + 8.0, row_top(n) + 2.0),
-                vec2(HEADS - 10.0, ROW - GAP - 4.0),
+                pos2(whole.left() + 8.0, top + row.top),
+                vec2(HEADS - 14.0, row.height - GAP),
             );
             within(ui, rect, ("head", n), |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(column));
-                ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+                ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
                 ui.horizontal(|ui| {
-                    let number = n + 1;
-                    let (icon, label) = if layer.hidden {
-                        (Icon::Hidden, format!("Show layer {number}"))
+                    if layer.is_audio {
+                        let text = egui::RichText::new(format!("Audio {number}")).size(14.0);
+                        let text = egui::Label::new(text).selectable(false);
+                        name_column(ui, 56.0, text);
                     } else {
-                        (Icon::Shown, format!("Hide layer {number}"))
-                    };
-                    if icons::button(ui, icon, &label, 28.0).clicked() {
-                        history.edit(|p| p.layers[n].hidden = !layer.hidden);
+                        let (icon, label) = if layer.hidden {
+                            (Icon::Hidden, format!("Show {name}"))
+                        } else {
+                            (Icon::Shown, format!("Hide {name}"))
+                        };
+                        if icons::button(ui, icon, &label, 28.0).clicked() {
+                            history.edit(|p| p.layers[n].hidden = !layer.hidden);
+                        }
                     }
                     let (icon, label) = if layer.muted {
-                        (Icon::Muted, format!("Turn on the sound of layer {number}"))
+                        (Icon::Muted, format!("Turn on the sound of {name}"))
                     } else {
-                        (Icon::Sound, format!("Mute layer {number}"))
+                        (Icon::Sound, format!("Mute {name}"))
                     };
                     if icons::button(ui, icon, &label, 28.0).clicked() {
                         history.edit(|p| p.layers[n].muted = !layer.muted);
                     }
-                });
-                if layer.clips.is_empty() && project.layers.len() > 1 {
-                    let label = format!("Remove layer {}", n + 1);
-                    if icons::button(ui, Icon::Delete, &label, 28.0).clicked() {
-                        history.edit(|p| p.remove_layer(n));
+                    if layer.clips.is_empty() && project.layers.len() > 1 {
+                        let label = format!("Remove {name}");
+                        if icons::button(ui, Icon::Delete, &label, 28.0).clicked() {
+                            history.edit(|p| p.remove_layer(n));
+                        }
                     }
+                });
+                let mut volume = layer.volume;
+                ui.spacing_mut().slider_width = HEADS - 22.0;
+                let slider = egui::Slider::new(&mut volume, VOLUMES).show_value(false);
+                let label = format!("Volume of {name}");
+                let slider = ui.add_enabled(!layer.muted, slider);
+                slider.widget_info(|| WidgetInfo::labeled(Role::Slider, true, &label));
+                let hint = format!("Volume {:.0}%. Double-click to reset.", volume * 100.0);
+                if slider.on_hover_text(hint).double_clicked() {
+                    volume = 1.0;
+                }
+                if volume != layer.volume {
+                    history.adjust("track volume", |p| p.layers[n].volume = volume);
                 }
             });
         }
@@ -689,9 +784,17 @@ mod tests {
     fn rows_are_counted_from_the_top() {
         let view = View::default();
         let lanes = Rect::from_min_size(pos2(0.0, 100.0), vec2(500.0, 300.0));
-        assert_eq!(view.layer_at(lanes, 110.0, 3), 2);
-        assert_eq!(view.layer_at(lanes, 110.0 + ROW, 3), 1);
-        assert_eq!(view.layer_at(lanes, 390.0, 3), 0);
-        assert_eq!(view.layer_at(lanes, 90.0, 3), 3);
+        let mut project = Project::new(1920, 1080, 60);
+        project.add_audio_track();
+        project.add_layer();
+        let rows = rows(&project);
+        let order: Vec<_> = rows.iter().map(|r| r.layer).collect();
+        assert_eq!(order, [2, 0, 1]);
+        let at = |y, has_picture| view.layer_at(lanes, y, &rows, has_picture);
+        assert_eq!([at(110.0, true), at(110.0 + ROW, true)], [2, 0]);
+        assert_eq!(at(110.0 + 2.0 * ROW, false), 1);
+        // New ones go on top for pictures, and to the bottom for sound.
+        assert_eq!([at(90.0, true), at(90.0, false)], [3, 2]);
+        assert_eq!([at(390.0, true), at(390.0, false)], [1, 3]);
     }
 }

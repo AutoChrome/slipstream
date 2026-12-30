@@ -7,11 +7,15 @@ use windows::Win32::Media::MediaFoundation::{
 };
 
 use crate::MediaError;
+use crate::image::{Images, is_image};
 use crate::reader::{length, open, tracks};
 use crate::video::shape;
 
 /// Finds out what is in a file. Needs a running `MediaRuntime`.
 pub fn probe(path: &Path) -> Result<Media, MediaError> {
+    if is_image(path) {
+        return probe_image(path);
+    }
     let reader = open(path, None)?;
     let picture = tracks(path, &reader, &MFMediaType_Video)
         .first()
@@ -51,5 +55,24 @@ pub fn probe(path: &Path) -> Result<Media, MediaError> {
         length: length(&reader).max(Ticks(1)),
         picture,
         sounds: sounds.collect(),
+        shown_for: None,
+    })
+}
+
+/// Images can be shown for as long as anyone likes.
+fn probe_image(path: &Path) -> Result<Media, MediaError> {
+    const LONGEST: Ticks = Ticks::from_secs(3600);
+    const STILL: Ticks = Ticks::from_secs(3);
+    let images = Images::load(path)?;
+    Ok(Media {
+        path: path.into(),
+        length: LONGEST,
+        picture: Some(Picture {
+            width: images.size.0,
+            height: images.size.1,
+            fps: 30,
+        }),
+        sounds: vec![],
+        shown_for: Some(images.round.unwrap_or(STILL).min(LONGEST)),
     })
 }

@@ -10,7 +10,7 @@ use slipstream_shell::{open_file, show_in_folder};
 use super::Open;
 use crate::controller::Controller;
 use crate::widgets::{choice, main_button, modal, row};
-use crate::window::App;
+use crate::window::{App, Go};
 
 pub struct ExportDialog {
     name: String,
@@ -35,7 +35,7 @@ impl ExportDialog {
                 let scaled = |n: u32| (n * s / short).div_ceil(2) * 2;
                 (scaled(full.0), scaled(full.1))
             });
-        let first = project.clips().find(|c| c.media.picture.is_some());
+        let first = project.clips().find(|c| c.picture().is_some());
         let copy = copy_start(project)
             .zip(first)
             .map(|(start, c)| c.from - start);
@@ -61,7 +61,7 @@ fn suggested_mbps((width, height): (u32, u32), fps: u32) -> u32 {
 }
 
 impl Open {
-    pub(super) fn export_dialog(&mut self, ui: &Ui, app: &App<'_>) {
+    pub(super) fn export_dialog(&mut self, ui: &Ui, app: &mut App<'_>) {
         let Some(mut dialog) = self.export.take() else {
             return;
         };
@@ -69,7 +69,7 @@ impl Open {
         let modal = modal(ui, "export").show(ui.ctx(), |ui| {
             ui.set_width(460.0);
             match app.controller.export_progress() {
-                Some(progress) => is_open = show_progress(ui, app.controller, &progress),
+                Some(progress) => is_open = show_progress(ui, app, &progress),
                 None => is_open = self.ask_how(ui, app.controller, &mut dialog),
             }
         });
@@ -167,7 +167,8 @@ impl Open {
 }
 
 /// Returns false once the user is done with it.
-fn show_progress(ui: &mut Ui, controller: &Controller, progress: &Progress) -> bool {
+fn show_progress(ui: &mut Ui, app: &mut App<'_>, progress: &Progress) -> bool {
+    let controller = app.controller;
     match &progress.result {
         None => {
             ui.heading("Exporting");
@@ -191,6 +192,10 @@ fn show_progress(ui: &mut Ui, controller: &Controller, progress: &Progress) -> b
                 }
                 if ui.button("Show in folder").clicked() {
                     let _ = show_in_folder(path);
+                }
+                if ui.button("Share").clicked() {
+                    app.go = Some(Go::Share(path.clone()));
+                    return false;
                 }
                 !ui.button("Done").clicked()
             })

@@ -8,6 +8,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
@@ -17,8 +18,9 @@ use windows::Win32::UI::Shell::{
     FOFX_RECYCLEONDELETE, FOLDERID_Videos, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, IFileOpenDialog,
     IFileOperation, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
-    SIGDN_FILESYSPATH,
+    SIGDN_FILESYSPATH, ShellExecuteW,
 };
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
 /// Bytes of RAM in this computer.
@@ -32,6 +34,34 @@ pub fn total_ram() -> u64 {
         Ok(()) => status.ullTotalPhys,
         // Cautious, because the replay buffer's limit is based on this.
         Err(_) => 4 << 30,
+    }
+}
+
+/// Where the electricity comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PowerSource {
+    pub has_battery: bool,
+    /// Not plugged in.
+    pub on_battery: bool,
+}
+
+pub fn power_source() -> PowerSource {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `status` is writable for the whole call.
+    match unsafe { GetSystemPowerStatus(&mut status) } {
+        Ok(()) => read_power(status.ACLineStatus, status.BatteryFlag),
+        Err(_) => PowerSource::default(),
+    }
+}
+
+/// When Windows does not know, it is taken to be plugged in.
+fn read_power(line: u8, battery: u8) -> PowerSource {
+    const UNKNOWN: u8 = 255;
+    const NO_BATTERY: u8 = 128;
+    let has_battery = battery != UNKNOWN && battery & NO_BATTERY == 0;
+    PowerSource {
+        has_battery,
+        on_battery: has_battery && line == 0,
     }
 }
 
@@ -85,11 +115,11 @@ pub fn pick_folder(title: &str) -> Result<Option<PathBuf>> {
     Ok(chosen.pop())
 }
 
-/// Lets the user choose videos and sound files. As [`pick_folder`], it blocks.
+/// Lets the user choose videos, images and sound files. As [`pick_folder`], it blocks.
 pub fn pick_media() -> Result<Vec<PathBuf>> {
     in_apartment(|| {
         ask(
-            &HSTRING::from("Add videos or sound"),
+            &HSTRING::from("Add videos, images or sound"),
             FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM,
         )
     })
@@ -137,9 +167,9 @@ pub(crate) fn in_apartment<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 fn ask(title: &HSTRING, options: FILEOPENDIALOGOPTIONS) -> Result<Vec<PathBuf>> {
     let kinds = [
         COMDLG_FILTERSPEC {
-            pszName: w!("Videos and sound"),
+            pszName: w!("Videos, images and sound"),
             pszSpec: w!(
-                "*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma"
+                "*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.png;*.jpg;*.jpeg;*.gif;*.webp;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma"
             ),
         },
         COMDLG_FILTERSPEC {
@@ -178,6 +208,27 @@ pub fn show_in_folder(path: &Path) -> io::Result<()> {
     explorer("/select,", path)
 }
 
+/// Opens a web page in the user's browser. Only for addresses that Slipstream
+/// makes itself.
+pub fn open_web_page(address: &str) -> io::Result<()> {
+    let is_plain = |c: char| c.is_ascii_graphic() && !"\"<>\\^`{|}".contains(c);
+    if !address.starts_with("https://") || !address.chars().all(is_plain) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let page = HSTRING::from(address);
+    let result = in_apartment(|| {
+        // SAFETY: COM is running on this thread, and both strings outlive the
+        // call. The result is a number rather than a real handle.
+        Ok(unsafe { ShellExecuteW(None, w!("open"), &page, None, None, SW_SHOWNORMAL) })
+    })?;
+    // As documented, larger numbers mean success.
+    if result.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn explorer(option: &str, path: &Path) -> io::Result<()> {
     // Quotes cannot occur in Windows file names, so quoting is enough. The
     // program is given by its full path, so no other one can take its place.
@@ -186,4 +237,23 @@ fn explorer(option: &str, path: &Path) -> io::Result<()> {
         .raw_arg(format!("{option}\"{}\"", path.display()))
         .spawn()
         .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_is_read_carefully() {
+        let read = |line, battery| {
+            let p = read_power(line, battery);
+            (p.has_battery, p.on_battery)
+        };
+        assert_eq!(read(1, 128), (false, false));
+        assert_eq!(read(0, 1), (true, true));
+        assert_eq!(read(1, 8), (true, false));
+        assert_eq!(read(255, 0), (true, false));
+        assert_eq!(read(0, 255), (false, false));
+        power_source();
+    }
 }

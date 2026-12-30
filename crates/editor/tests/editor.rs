@@ -455,3 +455,134 @@ fn thumbnails_and_waveforms_arrive() {
         }
     }
 }
+
+/// The colour at a place in the picture at one second, as red, green and blue.
+fn colour_at(path: &Path, x: u32, y: u32) -> [i32; 3] {
+    let tail = format!(
+        "-ss 1 -frames:v 1 -vf scale=in_color_matrix=bt709:in_range=tv,format=rgb24,crop=8:8:{x}:{y},scale=1:1:flags=area -f rawvideo -"
+    );
+    let raw = run("ffmpeg", "-i", path, &tail.split(' ').collect::<Vec<_>>());
+    [raw[0].into(), raw[1].into(), raw[2].into()]
+}
+
+#[test]
+#[ignore = "needs ffmpeg and a GPU"]
+fn the_video_shows_through_a_png() {
+    let _runtime = MediaRuntime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("video.mp4");
+    run(
+        "ffmpeg",
+        "-f lavfi -i color=0x2040C0:s=640x360:r=60:d=2 -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p -colorspace bt709 -c:v libx264 -crf 8",
+        &video,
+        &[],
+    );
+    // As from any drawing program: clear, half clear and solid, a third each.
+    let png = dir.path().join("own.png");
+    run(
+        "ffmpeg",
+        "-f lavfi -i nullsrc=s=640x360,format=rgba,geq=r=250:g=30:b=20:a='if(lt(X\\,213)\\,0\\,if(lt(X\\,426)\\,128\\,255))' -frames:v 1",
+        &png,
+        &[],
+    );
+    let mut project = Project::new(640, 360, 60);
+    project.add(probe(&video).unwrap(), 0, Ticks::ZERO);
+    let _ = project.add_layer();
+    let meme = project.add(probe(&png).unwrap(), 1, Ticks::ZERO);
+    let near = |found: [i32; 3], wanted: [i32; 3]| {
+        let is_near = found.iter().zip(wanted).all(|(a, b)| (a - b).abs() <= 8);
+        assert!(is_near, "found {found:?}, wanted {wanted:?}");
+    };
+    let made = export(&project, settings(dir.path(), "covered"));
+    near(colour_at(&made, 100, 180), [32, 64, 192]);
+    near(colour_at(&made, 316, 180), [141, 47, 106]);
+    near(colour_at(&made, 540, 180), [250, 30, 20]);
+
+    // At half its size, there is only video around it.
+    project.clip_mut(meme).unwrap().look.scale = 0.5;
+    let made = export(&project, settings(dir.path(), "small"));
+    near(colour_at(&made, 620, 180), [32, 64, 192]);
+    near(colour_at(&made, 200, 180), [32, 64, 192]);
+    near(colour_at(&made, 440, 180), [250, 30, 20]);
+}
+
+#[test]
+#[ignore = "needs ffmpeg and a GPU"]
+fn a_sound_track_has_its_own_volume() {
+    let _runtime = MediaRuntime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let video = flashes(dir.path(), "source.mp4", 2);
+    let effect = dir.path().join("effect.m4a");
+    run(
+        "ffmpeg",
+        "-f lavfi -i sine=f=440:d=1:r=48000,volume=4 -c:a aac",
+        &effect,
+        &[],
+    );
+    let loudness = |volume: f32, muted: bool| {
+        let mut project = Project::new(640, 360, 60);
+        project.add(probe(&video).unwrap(), 0, Ticks::ZERO);
+        assert!(project.add_audio_track());
+        let track = project.layers.iter().position(|l| l.is_audio).unwrap();
+        project.add(probe(&effect).unwrap(), track, Ticks::ZERO);
+        project.layers[track].volume = volume;
+        project.layers[track].muted = muted;
+        let made = export(&project, settings(dir.path(), "sound"));
+        let raw = "-vn -t 0.8 -f f32le -ac 1 -ar 48000 -";
+        let raw = run("ffmpeg", "-i", &made, &raw.split(' ').collect::<Vec<_>>());
+        let samples = raw.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b));
+        (samples.clone().map(|s| s * s).sum::<f32>() / samples.count() as f32).sqrt()
+    };
+    let (full, half, none) = (
+        loudness(1.0, false),
+        loudness(0.5, false),
+        loudness(1.0, true),
+    );
+    assert!(full > 0.1, "{full}");
+    assert!((half / full - 0.5).abs() < 0.03, "{half} of {full}");
+    assert!(none < 0.001, "{none}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn memes_are_shown_soon() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let memes = crates.join("library/assets/memes");
+    let groups = std::fs::read_dir(memes).unwrap();
+    let files = groups.flat_map(|g| std::fs::read_dir(g.unwrap().path()).unwrap());
+    let files: Vec<PathBuf> = files.map(|f| f.unwrap().path()).collect();
+    assert!(files.len() >= 20);
+    let thumbnails = Thumbnails::new(|| {}).unwrap();
+    let started = Instant::now();
+    for file in &files {
+        let wait = || assert!(started.elapsed() < Duration::from_secs(50), "{file:?}");
+        let media = loop {
+            match thumbnails.media(file) {
+                Some(media) => break media.unwrap(),
+                None => wait(),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let known = started.elapsed();
+        let middle = Ticks(media.natural_length().0 * 2 / 5);
+        let image = loop {
+            match thumbnails.frame(file, middle, Size::Item) {
+                Some(image) => break image,
+                None => wait(),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        // Something to see, with something see-through around it.
+        let alphas = || image.pixels.chunks(4).map(|p| p[3]);
+        assert!(
+            alphas().any(|a| a > 50) && alphas().any(|a| a < 50),
+            "{file:?}"
+        );
+        println!(
+            "{:.0?} {:.0?} {:?}",
+            known,
+            started.elapsed(),
+            file.file_name().unwrap()
+        );
+    }
+}

@@ -14,7 +14,7 @@ use slipstream_audio::{AAC_CONFIG, CHANNELS, SAMPLE_RATE};
 use slipstream_buffer::{Snapshot, Stored};
 use slipstream_core::output::create_new_file;
 use slipstream_core::{Ticks, TrackId};
-use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Recording, VideoTrack};
+use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Recording, VideoTrack, append_app_name};
 use slipstream_win::free_space;
 
 use crate::StreamInfo;
@@ -45,7 +45,8 @@ impl Part {
 
 enum Message {
     Part(Part),
-    Finish(Ticks),
+    /// When it ends, and which application it shows.
+    Finish(Ticks, Option<String>),
 }
 
 /// How a recording ended.
@@ -151,13 +152,13 @@ impl ActiveRecording {
     }
 
     /// Completes the file in the background. It will end at `end`.
-    pub fn finish(mut self, end: Ticks) {
+    pub fn finish(mut self, end: Ticks, app: Option<String>) {
         for track in [TrackId::Video, TrackId::SystemAudio, TrackId::Microphone] {
             self.part.track(track).retain(|p| p.pts < end);
         }
         self.hand_over();
         // If the disk is far behind, the writer ends with the last part instead.
-        let _ = self.messages.try_send(Message::Finish(end));
+        let _ = self.messages.try_send(Message::Finish(end, app));
     }
 }
 
@@ -172,11 +173,13 @@ fn write(
     let mut problem = None;
     // Without `Finish`, the end of the last part is the best answer.
     let mut end = None;
+    let mut app = None;
     for message in messages {
         let part = match message {
             Message::Part(part) => part,
-            Message::Finish(time) => {
+            Message::Finish(time, name) => {
                 end = Some(time);
+                app = name;
                 break;
             }
         };
@@ -194,7 +197,11 @@ fn write(
         }
     }
     let end = end.unwrap_or(written_until);
-    if let Err(e) = recording.finish(end) {
+    let finished = recording.finish(end).and_then(|mut file| {
+        append_app_name(&mut file, app.as_deref().unwrap_or_default())?;
+        Ok(())
+    });
+    if let Err(e) = finished {
         problem.get_or_insert(e.to_string());
     }
     let clip = (written_until > start).then_some(SavedClip {

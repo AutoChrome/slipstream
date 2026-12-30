@@ -14,7 +14,8 @@ use slipstream_core::output::write_new_file;
 use slipstream_encode::{EncodeError, EncodedFrame, VideoEncoder, VideoSettings};
 use slipstream_media::{Frame, SAMPLE_RATE};
 use slipstream_mp4::{
-    AudioTrack, Clip, Index, Recording, Sample, VideoConfig, VideoTrack, read_index,
+    AudioTrack, Clip, Index, Recording, Sample, VideoConfig, VideoTrack, append_app_name,
+    read_facts, read_index,
 };
 use slipstream_project::{Look, Project};
 use slipstream_win::{MediaRuntime, Nv12Texture, Scaler};
@@ -128,7 +129,7 @@ fn copy_plan(project: &Project) -> Option<(&slipstream_project::Clip, Index, Tic
         .iter()
         .filter(|l| !l.hidden)
         .flat_map(|l| &l.clips)
-        .filter(|c| c.media.picture.is_some());
+        .filter(|c| c.picture().is_some());
     let (Some(clip), None) = (shown.next(), shown.next()) else {
         return None;
     };
@@ -149,6 +150,12 @@ fn copy_plan(project: &Project) -> Option<(&slipstream_project::Clip, Index, Tic
     let mut keys = index.samples.iter().filter(|s| s.keyframe);
     let start = keys.rfind(|s| s.pts <= clip.from)?.pts;
     (clip.from - start <= MOST_EXTRA).then_some((clip, index, start))
+}
+
+/// The application that the first piece of footage shows.
+fn app_of(project: &Project) -> Option<String> {
+    let mut footage = project.clips().filter(|c| c.picture().is_some());
+    footage.find_map(|c| read_facts(&mut File::open(&c.media.path).ok()?).ok()?.app)
 }
 
 struct Job {
@@ -344,10 +351,10 @@ impl<'a> Output<'a> {
         let is_heard = project
             .layers
             .iter()
-            .filter(|l| !l.muted)
+            .filter(|l| !l.muted && l.volume > 0.0)
             .flat_map(|l| &l.clips)
-            .flat_map(|c| &c.sounds)
-            .any(|s| !s.muted && s.volume > 0.0);
+            .flat_map(|c| c.used_sounds())
+            .any(|(_, s)| !s.muted && s.volume > 0.0);
         let sound = if is_heard {
             Some(Sound {
                 mixer: Mixer::new(true),
@@ -458,7 +465,8 @@ impl<'a> Output<'a> {
         // The encoder only gives out whole blocks, so the last needs filling.
         self.write_part(self.length + Ticks::from_millis(50))?;
         let (recording, _) = self.recording.ok_or(EditorError::Empty)?;
-        recording.finish(self.length)?;
+        let mut file = recording.finish(self.length)?;
+        append_app_name(&mut file, &app_of(self.project).unwrap_or_default())?;
         Ok(())
     }
 }

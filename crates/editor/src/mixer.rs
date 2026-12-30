@@ -57,9 +57,10 @@ impl Mixer {
                     continue;
                 }
                 let part = &mut out[(first - from) as usize..(last - from) as usize];
-                for (track, sound) in clip.sounds.iter().enumerate() {
-                    if !sound.muted && sound.volume > 0.0 {
-                        self.add(clip, track, sound.volume, first, (start, end), part);
+                for (track, sound) in clip.used_sounds() {
+                    let volume = sound.volume * layer.volume;
+                    if !sound.muted && volume > 0.0 {
+                        self.add(clip, track, volume, first, (start, end), part);
                     }
                 }
             }
@@ -125,7 +126,7 @@ impl Mixer {
         let time = Ticks::from_units(from, SAMPLE_RATE);
         let is_near = |c: &Clip| c.start - AHEAD <= time && time < c.end() + AHEAD;
         for clip in project.clips().filter(|c| is_near(c)) {
-            for track in 0..clip.sounds.len() {
+            for (track, _) in clip.used_sounds().filter(|(_, s)| !s.muted) {
                 let path = clip.media.path.clone();
                 self.voices
                     .prepare(&(clip.id, path.clone(), track), move || {

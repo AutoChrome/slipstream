@@ -7,6 +7,7 @@
 #![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
 
+mod accounts;
 mod clips;
 mod controller;
 mod editor;
@@ -16,6 +17,8 @@ mod install;
 mod replay;
 mod settings;
 mod setup;
+mod share;
+mod sharing;
 mod strip;
 mod textures;
 mod theme;

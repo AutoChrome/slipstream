@@ -13,7 +13,7 @@ use slipstream_buffer::Limits;
 use slipstream_core::Ticks;
 use slipstream_core::config::{Audio, Resolution, Video};
 use slipstream_engine::{Event, Replay, ReplaySettings, SavedClip, Source, State};
-use slipstream_mp4::read_index;
+use slipstream_mp4::{read_facts, read_index};
 use slipstream_win::now;
 
 /// `tolerance` is how much shorter than the picture the sound may be.
@@ -62,6 +62,9 @@ fn check(clip: &SavedClip, fps: f64, tolerance: f64) {
     let index = read_index(&mut std::fs::File::open(&clip.path).unwrap())
         .unwrap()
         .unwrap();
+    let facts = read_facts(&mut std::fs::File::open(&clip.path).unwrap()).unwrap();
+    let known = facts.length.expect("a length").as_secs_f64();
+    assert!((known - clip.length.as_secs_f64()).abs() < tolerance);
     let rate = index.samples.len() as f64 / clip.length.as_secs_f64();
     println!("{:.2} s, {rate:.1} fps", clip.length.as_secs_f64());
     assert!(rate <= fps + 1.0);

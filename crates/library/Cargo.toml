@@ -1,0 +1,18 @@
+[package]
+name = "slipstream-library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+slipstream-core.workspace = true
+
+[dev-dependencies]
+slipstream-media.workspace = true
+slipstream-win.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

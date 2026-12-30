@@ -2,6 +2,13 @@
 
 ## 0.2.0
 
+- Share clips and exports to Discord, YouTube and TikTok
+- Audio tracks in the editor, with a volume for every track and layer. System sound
+  and microphone can be moved to tracks of their own
+- Libraries of sound effects and memes to drop in, to which you can add your own
+- PNG, JPG, GIF and WebP images in the editor, with see-through parts
+- Filter clips by name, length, date and application
+- On devices with a battery, a choice to record only when plugged in
 - A setup program that installs Slipstream or makes a portable copy, in the folder
   you choose, with or without a Start menu entry
 - Can be uninstalled from Windows' Settings

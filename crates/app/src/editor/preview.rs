@@ -131,7 +131,7 @@ impl Open {
         } else if let Some(id) = self.selected {
             let clip = project.clip(id);
             let time = status.as_ref().map_or(Ticks::ZERO, |s| s.time);
-            if clip.is_some_and(|c| c.media.picture.is_some() && c.contains(time)) {
+            if clip.is_some_and(|c| c.picture().is_some() && c.contains(time)) {
                 let moved = response.drag_delta() / rect.size() * 2.0;
                 if response.dragged() && moved != egui::Vec2::ZERO {
                     self.history.adjust("place", |p| {

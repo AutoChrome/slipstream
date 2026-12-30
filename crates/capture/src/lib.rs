@@ -3,6 +3,7 @@
 //! Frames stay on the GPU. Windows only sends one when something on screen has
 //! changed, so a static screen costs almost nothing.
 
+mod app;
 mod wgc;
 mod windows_list;
 
@@ -11,6 +12,7 @@ use std::any::Any;
 use slipstream_core::Ticks;
 use slipstream_win::{BgraTexture, MonitorId};
 
+pub use app::AppNames;
 pub use wgc::{CaptureOptions, ScreenCapture, find_window, monitor_of};
 pub use windows_list::{WindowInfo, open_windows};
 

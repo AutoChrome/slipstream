@@ -7,6 +7,7 @@ mod export;
 mod loader;
 mod mixer;
 mod player;
+mod prepare;
 mod renderer;
 mod stretch;
 mod thumbnails;
@@ -14,8 +15,9 @@ mod thumbnails;
 pub use export::{Export, ExportSettings, Progress, copy_start};
 pub use mixer::Mixer;
 pub use player::{Player, PlayerStatus};
+pub use prepare::{Plan, plan};
 pub use renderer::{Image, Renderer};
-pub use slipstream_media::{MediaError, probe};
+pub use slipstream_media::{MediaError, is_image, probe};
 pub use thumbnails::{Size, Thumbnails, WAVE_RATE, Wave};
 
 use slipstream_win::{Device, adapters};

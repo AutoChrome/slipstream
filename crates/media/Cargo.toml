@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+image.workspace = true
 slipstream-core.workspace = true
 slipstream-mp4.workspace = true
 slipstream-project.workspace = true

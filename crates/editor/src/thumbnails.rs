@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use slipstream_core::Ticks;
-use slipstream_media::{Compositor, SAMPLE_RATE, SoundReader, Sprite, VideoReader, probe};
+use slipstream_media::{Compositor, PictureReader, SAMPLE_RATE, SoundReader, Sprite, probe};
 use slipstream_project::{Look, Media};
 use slipstream_win::{Device, MediaRuntime};
 
@@ -25,6 +25,8 @@ pub enum Size {
     Strip,
     /// For a grid of clips.
     Card,
+    /// For things in the library, whose see-through parts stay so.
+    Item,
 }
 
 impl Size {
@@ -32,6 +34,7 @@ impl Size {
         match self {
             Self::Strip => 72,
             Self::Card => 270,
+            Self::Item => 144,
         }
     }
 }
@@ -253,7 +256,7 @@ struct Artist {
     device: Device,
     compositor: Compositor,
     /// The file used last, as several images often come from the same one.
-    open: Option<(PathBuf, VideoReader)>,
+    open: Option<(PathBuf, PictureReader)>,
 }
 
 impl Artist {
@@ -269,7 +272,7 @@ impl Artist {
     fn draw(&mut self, (path, time, size): &FrameKey) -> Result<Option<Image>, EditorError> {
         if self.open.as_ref().is_none_or(|(p, _)| p != path) {
             self.open = None;
-            let reader = VideoReader::open(path, &self.device)?;
+            let reader = PictureReader::open(path, &self.device)?;
             self.open = Some((path.clone(), reader));
         }
         let Some((_, reader)) = &mut self.open else {
@@ -282,7 +285,11 @@ impl Artist {
         let scaled = size.height() * width / height.max(1);
         let (width, height) = (scaled.clamp(2, 1024), size.height());
         self.compositor.resize(width, height)?;
-        self.compositor.clear();
+        if *size == Size::Item {
+            self.compositor.clear_all();
+        } else {
+            self.compositor.clear();
+        }
         self.compositor.draw(&Sprite {
             frame,
             look: Look::default(),
@@ -292,7 +299,11 @@ impl Artist {
         Ok(Some(Image {
             width,
             height,
-            pixels: self.compositor.read()?,
+            pixels: if *size == Size::Item {
+                self.compositor.read_see_through()?
+            } else {
+                self.compositor.read()?
+            },
         }))
     }
 }

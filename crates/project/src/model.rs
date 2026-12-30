@@ -7,7 +7,7 @@ use slipstream_core::Ticks;
 pub const SHORTEST: Ticks = Ticks::from_millis(50);
 pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.1..=16.0;
 pub const VOLUMES: std::ops::RangeInclusive<f32> = 0.0..=2.0;
-pub const MAX_LAYERS: usize = 16;
+pub const MAX_LAYERS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,14 +21,39 @@ pub struct Project {
     pub layers: Vec<Layer>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Layer {
     pub hidden: bool,
     pub muted: bool,
+    /// For sound only. Shown below the layers with pictures.
+    pub is_audio: bool,
+    /// Of everything on it, on top of each clip's own volume.
+    pub volume: f32,
     /// In time order, and never overlapping.
     #[serde(rename = "clip")]
     pub clips: Vec<Clip>,
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            muted: false,
+            is_audio: false,
+            volume: 1.0,
+            clips: vec![],
+        }
+    }
+}
+
+impl Layer {
+    pub fn audio() -> Self {
+        Self {
+            is_audio: true,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -54,6 +79,9 @@ pub struct Clip {
     /// For each sound track in the source.
     #[serde(rename = "sound", default)]
     pub sounds: Vec<Sound>,
+    /// Only this sound track is used, and no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<usize>,
     #[serde(default)]
     pub look: Look,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +104,14 @@ pub struct Media {
     pub picture: Option<Picture>,
     #[serde(default)]
     pub sounds: Vec<String>,
+    /// For images, which have no length of their own: how long one is shown at
+    /// first, or one round of an animation.
+    #[serde(
+        default,
+        with = "optional_ticks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub shown_for: Option<Ticks>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -170,7 +206,30 @@ impl Default for ChromaKey {
     }
 }
 
+impl Media {
+    pub fn is_image(&self) -> bool {
+        self.shown_for.is_some()
+    }
+
+    /// How long it plays when nothing is changed.
+    pub fn natural_length(&self) -> Ticks {
+        self.shown_for.unwrap_or(self.length)
+    }
+}
+
 impl Clip {
+    /// The picture, unless only a sound track is used.
+    pub fn picture(&self) -> Option<Picture> {
+        self.media.picture.filter(|_| self.track.is_none())
+    }
+
+    /// The sound tracks that are used, with their numbers.
+    pub fn used_sounds(&self) -> impl Iterator<Item = (usize, &Sound)> {
+        let only = self.track;
+        let sounds = self.sounds.iter().enumerate();
+        sounds.filter(move |(n, _)| only.is_none_or(|only| only == *n))
+    }
+
     /// How long it takes on the timeline.
     pub fn length(&self) -> Ticks {
         Ticks(((self.to - self.from).0 as f64 / self.speed).round() as i64)
@@ -255,6 +314,22 @@ impl Project {
     pub(crate) fn repair_ids(&mut self) {
         let highest = self.clips().map(|c| c.id.0).max().unwrap_or(0);
         self.next_id = self.next_id.max(highest.saturating_add(1));
+    }
+}
+
+mod optional_ticks {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use slipstream_core::Ticks;
+
+    #[derive(Deserialize)]
+    struct Time(#[serde(with = "super::ticks")] Ticks);
+
+    pub fn serialize<S: Serializer>(t: &Option<Ticks>, s: S) -> Result<S::Ok, S::Error> {
+        super::ticks::serialize(&t.unwrap_or_default(), s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Ticks>, D::Error> {
+        Time::deserialize(d).map(|t| Some(t.0))
     }
 }
 

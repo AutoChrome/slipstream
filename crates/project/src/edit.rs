@@ -19,9 +19,10 @@ impl Project {
             id,
             start,
             from: Ticks::ZERO,
-            to: media.length.max(SHORTEST),
+            to: media.natural_length().max(SHORTEST),
             speed: 1.0,
             sounds: vec![Sound::default(); media.sounds.len()],
+            track: None,
             look: Look::default(),
             key: None,
             fade_in: Ticks::ZERO,
@@ -41,21 +42,82 @@ impl Project {
         has_room
     }
 
+    /// Adds a track for sound below the others.
+    pub fn add_audio_track(&mut self) -> bool {
+        let has_room = self.layers.len() < MAX_LAYERS;
+        if has_room {
+            self.layers.push(Layer::audio());
+        }
+        has_room
+    }
+
+    /// An audio track with nothing on it from `start` to `end`. Makes one if
+    /// there is none.
+    pub fn free_audio_track(&mut self, start: Ticks, end: Ticks) -> usize {
+        let is_free = |l: &Layer| l.clips.iter().all(|c| c.end() <= start || c.start >= end);
+        let free = |l: &Layer| l.is_audio && is_free(l);
+        match self.layers.iter().position(free) {
+            Some(layer) => layer,
+            None => {
+                self.add_audio_track();
+                // If there is no room for more, the clip goes to the nearest gap.
+                self.layers
+                    .iter()
+                    .rposition(|l| l.is_audio)
+                    .unwrap_or(self.layers.len() - 1)
+            }
+        }
+    }
+
+    /// Puts each sound track of a clip on an audio track, where it can be moved,
+    /// cut and turned down by itself. Gives the new clips.
+    pub fn separate_sound(&mut self, id: ClipId) -> Vec<ClipId> {
+        let Some(clip) = self.clip(id).filter(|c| c.track.is_none()).cloned() else {
+            return vec![];
+        };
+        let heard = clip.sounds.iter().enumerate().filter(|(_, s)| !s.muted);
+        let mut made = vec![];
+        for (n, _) in heard {
+            let layer = self.free_audio_track(clip.start, clip.end());
+            if !self.layers[layer].is_audio {
+                break;
+            }
+            let mut copy = clip.clone();
+            copy.id = self.new_id();
+            copy.track = Some(n);
+            made.push(copy.id);
+            self.place(copy, layer);
+            if let Some(original) = self.clip_mut(id) {
+                original.sounds[n].muted = true;
+            }
+        }
+        made
+    }
+
     /// Removes a layer and its clips. The last one is only emptied.
     pub fn remove_layer(&mut self, layer: usize) {
         if layer < self.layers.len() {
             self.layers.remove(layer);
         }
-        if self.layers.is_empty() {
-            self.layers.push(Layer::default());
+        if self.layers.iter().all(|l| l.is_audio) {
+            self.layers.insert(0, Layer::default());
         }
     }
 
     fn place(&mut self, mut clip: Clip, layer: usize) {
+        let has_picture = clip.picture().is_some();
         while self.layers.len() <= layer.min(MAX_LAYERS - 1) {
-            self.layers.push(Layer::default());
+            self.layers.push(if has_picture {
+                Layer::default()
+            } else {
+                Layer::audio()
+            });
         }
-        let layer = layer.min(MAX_LAYERS - 1);
+        let mut layer = layer.min(MAX_LAYERS - 1);
+        if has_picture && self.layers[layer].is_audio {
+            // The first one is what is nearest to the audio tracks.
+            layer = self.layers.iter().position(|l| !l.is_audio).unwrap_or(0);
+        }
         let clips = &mut self.layers[layer].clips;
         clip.start = nearest_room(clips, clip.start.max(Ticks::ZERO), clip.length());
         let at = clips.partition_point(|c| c.start < clip.start);
@@ -279,6 +341,7 @@ mod tests {
                 fps: 60,
             }),
             sounds: vec!["System audio".into(), "Microphone".into()],
+            shown_for: None,
         }
     }
 
@@ -295,7 +358,13 @@ mod tests {
     }
 
     fn check(p: &Project) {
+        assert!(p.layers.iter().any(|l| !l.is_audio));
         for layer in &p.layers {
+            let has_picture = layer.clips.iter().any(|c| c.picture().is_some());
+            assert!(
+                !(layer.is_audio && has_picture),
+                "a picture on an audio track"
+            );
             let mut end = Ticks::ZERO;
             for c in &layer.clips {
                 assert!(c.start >= end, "overlap in {:?}", layer.clips);
@@ -381,6 +450,44 @@ mod tests {
     }
 
     #[test]
+    fn sound_gets_tracks_of_its_own() {
+        let mut p = Project::new(1920, 1080, 60);
+        let a = p.add(media(4), 0, s(1.0));
+        p.clip_mut(a).unwrap().sounds[1].volume = 0.5;
+        let made = p.separate_sound(a);
+        assert_eq!(p.layers.len(), 3);
+        assert!(p.clip(a).unwrap().sounds.iter().all(|s| s.muted));
+        for (n, id) in made.iter().enumerate() {
+            let clip = p.clip(*id).unwrap();
+            assert_eq!((clip.track, clip.picture()), (Some(n), None));
+            assert_eq!(times(&p, n + 1), [(1.0, 5.0)]);
+            let used: Vec<_> = clip.used_sounds().collect();
+            assert_eq!(used[0].1.volume, [1.0, 0.5][n]);
+            assert!(used.len() == 1 && !used[0].1.muted);
+        }
+        assert!(p.separate_sound(a).is_empty());
+        // Tracks are used again where they are free, and pictures stay off them.
+        let b = p.add(media(4), 1, s(10.0));
+        assert_eq!(p.layer_of(b), Some(0));
+        p.separate_sound(b);
+        assert_eq!(p.layers.len(), 3);
+        p.remove_layer(0);
+        assert!(!p.layers[0].is_audio);
+        check(&p);
+    }
+
+    #[test]
+    fn images_can_be_shown_for_longer() {
+        let mut p = Project::new(1920, 1080, 60);
+        let mut image = media(3600);
+        image.shown_for = Some(s(3.0));
+        let a = p.add(image, 0, s(0.0));
+        assert_eq!(times(&p, 0), [(0.0, 3.0)]);
+        p.trim(a, Edge::End, s(20.0));
+        assert_eq!(times(&p, 0), [(0.0, 20.0)]);
+    }
+
+    #[test]
     fn a_copy_makes_room_for_itself() {
         let mut p = Project::new(1920, 1080, 60);
         let a = p.add(media(4), 0, s(0.0));
@@ -404,7 +511,7 @@ mod tests {
         /// No order of edits may ever break the timeline.
         #[test]
         fn any_edits_leave_a_valid_timeline(
-            steps in prop::collection::vec((0u8..9, 0usize..12, 0.0f64..40.0, 0usize..3), 1..60)
+            steps in prop::collection::vec((0u8..12, 0usize..12, 0.0f64..40.0, 0usize..3), 1..60)
         ) {
             let mut p = Project::new(1920, 1080, 60);
             for (kind, which, time, layer) in steps {
@@ -418,6 +525,9 @@ mod tests {
                     5 => p.trim(id, Edge::End, t),
                     6 => p.set_speed(id, time / 3.0),
                     7 => { p.duplicate(id); }
+                    8 => { p.separate_sound(id); }
+                    9 => { p.add_audio_track(); }
+                    10 => p.remove_layer(layer),
                     _ => p.remove_and_close(id),
                 }
                 check(&p);

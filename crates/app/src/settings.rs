@@ -226,6 +226,32 @@ impl SettingsPage {
             ui.label(RichText::new(error).color(colour));
         }
 
+        if controller.power().has_battery {
+            section(ui, "Power", |ui| {
+                row(ui, "When to record", |ui| {
+                    choice(
+                        ui,
+                        "When to record",
+                        &mut self.draft.power.only_plugged_in,
+                        &[false, true],
+                        |only| {
+                            if *only {
+                                "Only when plugged in".into()
+                            } else {
+                                "On battery too".into()
+                            }
+                        },
+                    );
+                });
+                if self.draft.power.only_plugged_in {
+                    row(ui, "", |ui| {
+                        let text = "Unplugging pauses the replay and finishes a recording. Plugging in starts the replay afresh, so save what you want to keep first.";
+                        ui.add(Label::new(text).wrap());
+                    });
+                }
+            });
+        }
+
         section(ui, "Updates", |ui| {
             row(ui, "This version", |ui| {
                 ui.label(Version::current().to_string());

@@ -1,7 +1,7 @@
 //! Draws images over one another on the GPU.
 
 use slipstream_project::{ChromaKey, Look};
-use slipstream_win::{BgraTexture, Device, Nv12Texture};
+use slipstream_win::{BgraTexture, Device};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, D3D_SRV_DIMENSION_TEXTURE2D, ID3DBlob, ID3DInclude,
@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::{Error, PCSTR, Result, s};
 
 use crate::VideoFrame;
-use crate::video::Shape;
+use crate::video::{Pixels, Shape};
 
 const SHADER: &str = include_str!("compositor.hlsl");
 
@@ -36,6 +36,8 @@ struct Settings {
     key: [f32; 4],
     look: [f32; 4],
     options: [f32; 4],
+    /// Whether the image has colours of its own rather than those of video.
+    kind: [f32; 4],
 }
 
 /// Draws into an image of fixed size. Uses its device's state, so nothing else
@@ -162,10 +164,18 @@ impl Compositor {
         }
     }
 
+    /// Starts a new image that is see-through.
+    pub fn clear_all(&mut self) {
+        // SAFETY: the view belongs to this device.
+        unsafe {
+            self.context.ClearRenderTargetView(&self.view, &[0.0; 4]);
+        }
+    }
+
     /// Draws over what is there.
     pub fn draw(&mut self, sprite: &Sprite<'_>) -> Result<()> {
         let size = self.size();
-        let settings = settings(
+        let mut settings = settings(
             sprite.frame.shape,
             &sprite.look,
             sprite.key,
@@ -173,10 +183,18 @@ impl Compositor {
             size,
         );
         let c = &self.context;
-        let planes = [
-            Some(self.plane(&sprite.frame.texture, DXGI_FORMAT_R8_UNORM)?),
-            Some(self.plane(&sprite.frame.texture, DXGI_FORMAT_R8G8_UNORM)?),
-        ];
+        let planes = match &sprite.frame.texture {
+            Pixels::Nv12(texture) => [
+                Some(self.plane(texture.raw(), DXGI_FORMAT_R8_UNORM)?),
+                Some(self.plane(texture.raw(), DXGI_FORMAT_R8G8_UNORM)?),
+                None,
+            ],
+            Pixels::Bgra(texture) => {
+                settings.kind[0] = 1.0;
+                let picture = self.plane(texture.raw(), DXGI_FORMAT_B8G8R8A8_UNORM)?;
+                [None, None, Some(picture)]
+            }
+        };
         let viewport = D3D11_VIEWPORT {
             Width: size.0 as f32,
             Height: size.1 as f32,
@@ -200,7 +218,7 @@ impl Compositor {
             c.OMSetBlendState(&self.blend, None, u32::MAX);
             c.OMSetRenderTargets(Some(&[Some(self.view.clone())]), None);
             c.Draw(4, 0);
-            c.PSSetShaderResources(0, Some(&[None, None]));
+            c.PSSetShaderResources(0, Some(&[None, None, None]));
             c.OMSetRenderTargets(None, None);
         }
         Ok(())
@@ -208,7 +226,7 @@ impl Compositor {
 
     fn plane(
         &self,
-        texture: &Nv12Texture,
+        texture: &ID3D11Texture2D,
         format: DXGI_FORMAT,
     ) -> Result<ID3D11ShaderResourceView> {
         let desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
@@ -223,13 +241,11 @@ impl Compositor {
         };
         let mut view = None;
         // SAFETY: the texture belongs to this device and can be read by
-        // shaders. These formats select the two planes of NV12.
+        // shaders. The first two formats select the planes of NV12.
         unsafe {
-            self.device.raw().CreateShaderResourceView(
-                texture.raw(),
-                Some(&desc),
-                Some(&mut view),
-            )?;
+            self.device
+                .raw()
+                .CreateShaderResourceView(texture, Some(&desc), Some(&mut view))?;
         }
         made(view)
     }
@@ -242,6 +258,18 @@ impl Compositor {
     /// Copies the image to RAM, as red, green, blue and opaque alpha. Waits for
     /// the GPU to finish it.
     pub fn read(&self) -> Result<Vec<u8>> {
+        self.read_as(|[b, g, r, _]| [r, g, b, 255])
+    }
+
+    /// The same, with alpha that the colours are not multiplied by.
+    pub fn read_see_through(&self) -> Result<Vec<u8>> {
+        self.read_as(|[b, g, r, a]| {
+            let own = |c: u8| (u32::from(c) * 255 / u32::from(a).max(1)).min(255) as u8;
+            [own(r), own(g), own(b), a]
+        })
+    }
+
+    fn read_as(&self, convert: impl Fn([u8; 4]) -> [u8; 4]) -> Result<Vec<u8>> {
         let (width, height) = (self.size().0 as usize, self.size().1 as usize);
         let mut out = Vec::with_capacity(width * height * 4);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -257,8 +285,8 @@ impl Compositor {
                     .cast::<u8>()
                     .add(row * mapped.RowPitch as usize);
                 let pixels = std::slice::from_raw_parts(start, width * 4);
-                for [b, g, r, _] in pixels.as_chunks::<4>().0 {
-                    out.extend_from_slice(&[*r, *g, *b, 255]);
+                for pixel in pixels.as_chunks::<4>().0 {
+                    out.extend_from_slice(&convert(*pixel));
                 }
             }
             self.context.Unmap(&self.copy, 0);
@@ -350,6 +378,7 @@ fn settings(
             bit(shape.is_full_range),
             shape.turns as f32,
         ],
+        kind: [0.0; 4],
     }
 }
 

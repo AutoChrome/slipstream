@@ -129,10 +129,10 @@ impl Open {
             self.history.adjust("speed", |p| p.set_speed(id, speed));
         }
 
-        if !clip.sounds.is_empty() {
+        if clip.used_sounds().next().is_some() {
             heading(ui, "Sound");
         }
-        for (n, sound) in clip.sounds.iter().enumerate() {
+        for (n, sound) in clip.used_sounds() {
             let mut sound = *sound;
             let name = clip.media.sounds.get(n).map_or("Sound", String::as_str);
             ui.horizontal(|ui| {
@@ -154,6 +154,16 @@ impl Open {
             }
         }
 
+        let can_separate = clip.picture().is_some() && clip.sounds.iter().any(|s| !s.muted);
+        if can_separate {
+            let button = ui.button("Move sound to audio tracks").on_hover_text(
+                "Puts each sound on a track of its own, to cut, move and turn down separately",
+            );
+            if button.clicked() {
+                self.history.edit(|p| drop(p.separate_sound(id)));
+            }
+        }
+
         heading(ui, "Fades");
         let most = (clip.length().as_secs_f64() / 2.0).min(LONGEST_FADE);
         let (mut fade_in, mut fade_out) = (clip.fade_in.as_secs_f64(), clip.fade_out.as_secs_f64());
@@ -165,7 +175,7 @@ impl Open {
             self.adjust("fade out", id, |c| c.fade_out = ticks(fade_out));
         }
 
-        if clip.media.picture.is_some() {
+        if clip.picture().is_some() {
             self.key_settings(ui, clip);
             self.look_settings(ui, clip);
         }

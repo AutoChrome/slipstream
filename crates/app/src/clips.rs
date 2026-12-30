@@ -1,6 +1,9 @@
 //! Saved clips: the list, their cards, and the page that shows them all.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
@@ -10,13 +13,14 @@ use eframe::egui::{
 use slipstream_core::Ticks;
 use slipstream_core::output::rename_file;
 use slipstream_editor::Size;
-use slipstream_shell::{move_to_recycle_bin, open_file, show_in_folder};
+use slipstream_mp4::{Facts, read_facts};
+use slipstream_shell::{local_time, move_to_recycle_bin, open_file, show_in_folder};
 
 use crate::controller::Controller;
 use crate::format;
 use crate::icons::{self, Icon};
 use crate::theme::{DEEP_BLUE, PALE_BLUE, SIGN_BLUE, WHITE, bold, regular};
-use crate::widgets::{main_button, modal, within};
+use crate::widgets::{choice, main_button, modal, style_for_blue, within};
 use crate::window::{App, Go};
 
 const SHOWN: usize = 2_000;
@@ -64,7 +68,12 @@ pub fn list(folder: &Path) -> Vec<SavedFile> {
 pub struct Library {
     pub files: Vec<SavedFile>,
     read: Option<(Instant, u64, PathBuf)>,
+    /// What is known about each file, as it was when last changed.
+    facts: Arc<Mutex<AllFacts>>,
+    is_reading: Arc<AtomicBool>,
 }
+
+type AllFacts = HashMap<PathBuf, (SystemTime, Facts)>;
 
 impl Library {
     pub fn refresh(&mut self, controller: &Controller) {
@@ -83,6 +92,35 @@ impl Library {
             self.files.retain(|f| f.path != path);
         }
         self.read = Some((Instant::now(), saves, folder));
+    }
+
+    /// Looks into files that are new or have changed, in the background.
+    pub fn read_facts(&self, ctx: &egui::Context) {
+        let known = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_known = |f: &&SavedFile| known.get(&f.path).is_some_and(|(at, _)| *at == f.modified);
+        let new = self.files.iter().filter(|f| !is_known(f));
+        let new: Vec<_> = new.map(|f| (f.path.clone(), f.modified)).collect();
+        drop(known);
+        if new.is_empty() || self.is_reading.swap(true, Relaxed) {
+            return;
+        }
+        let (facts, is_reading) = (self.facts.clone(), self.is_reading.clone());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for (path, modified) in new {
+                let read = std::fs::File::open(&path).and_then(|mut f| read_facts(&mut f));
+                let mut facts = facts.lock().unwrap_or_else(PoisonError::into_inner);
+                facts.insert(path, (modified, read.unwrap_or_default()));
+            }
+            is_reading.store(false, Relaxed);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn facts(&self, file: &SavedFile) -> Facts {
+        let known = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        let facts = known.get(&file.path).map(|(_, facts)| facts.clone());
+        facts.unwrap_or_default()
     }
 
     pub fn read_again(&mut self) {
@@ -165,6 +203,20 @@ impl Cards {
             let _ = open_file(&file.path);
         }
 
+        // On the picture, where there is room.
+        let corner = Rect::from_min_size(
+            pos2(picture.right() - 38.0, picture.top() + 6.0),
+            Vec2::splat(32.0),
+        );
+        painter.rect_filled(corner, 5.0, SIGN_BLUE);
+        within(ui, corner, "share", |ui| {
+            style_for_blue(ui, |ui| {
+                if icons::button(ui, Icon::Share, "Share", 32.0).clicked() {
+                    app.go = Some(Go::Share(file.path.clone()));
+                }
+            });
+        });
+
         let text = Rect::from_min_max(
             pos2(rect.left(), picture.bottom() + 7.0),
             pos2(rect.right() - 76.0, rect.bottom()),
@@ -191,6 +243,9 @@ impl Cards {
                 }
                 let more = icons::button(ui, Icon::More, "More", 34.0);
                 egui::Popup::menu(&more).show(|ui| {
+                    if ui.button("Share").clicked() {
+                        app.go = Some(Go::Share(file.path.clone()));
+                    }
                     if ui.button("Show in folder").clicked() {
                         let _ = show_in_folder(&file.path);
                     }
@@ -296,9 +351,117 @@ pub fn paint_covering(ui: &Ui, rect: Rect, texture: egui::TextureId, (w, h): (u3
     ui.painter().add(shape);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Length {
+    #[default]
+    Any,
+    Short,
+    Medium,
+    Long,
+    VeryLong,
+}
+
+impl Length {
+    const ALL: [Self; 5] = [
+        Self::Any,
+        Self::Short,
+        Self::Medium,
+        Self::Long,
+        Self::VeryLong,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Any => "Any length",
+            Self::Short => "Under 30 s",
+            Self::Medium => "30 s to 2 min",
+            Self::Long => "2 to 10 min",
+            Self::VeryLong => "Over 10 min",
+        }
+    }
+
+    fn has(self, length: Option<Ticks>) -> bool {
+        let range = match self {
+            Self::Any => return true,
+            Self::Short => 0.0..30.0,
+            Self::Medium => 30.0..120.0,
+            Self::Long => 120.0..600.0,
+            Self::VeryLong => 600.0..f64::INFINITY,
+        };
+        length.is_some_and(|l| range.contains(&l.as_secs_f64()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Date {
+    #[default]
+    Any,
+    Today,
+    Yesterday,
+    Week,
+    Month,
+    Older,
+}
+
+impl Date {
+    const ALL: [Self; 6] = [
+        Self::Any,
+        Self::Today,
+        Self::Yesterday,
+        Self::Week,
+        Self::Month,
+        Self::Older,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Any => "Any date",
+            Self::Today => "Today",
+            Self::Yesterday => "Yesterday",
+            Self::Week => "Last 7 days",
+            Self::Month => "Last 30 days",
+            Self::Older => "Older",
+        }
+    }
+
+    /// `today` is when the day began.
+    fn has(self, time: SystemTime, today: SystemTime) -> bool {
+        let days = |n: u32| today - Duration::from_secs(86_400) * n;
+        match self {
+            Self::Any => true,
+            Self::Today => time >= today,
+            Self::Yesterday => (days(1)..today).contains(&time),
+            Self::Week => time >= days(6),
+            Self::Month => time >= days(29),
+            Self::Older => time < days(29),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Application {
+    #[default]
+    Any,
+    Named(String),
+    Unknown,
+}
+
+impl Application {
+    fn has(&self, app: Option<&str>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Named(name) => app == Some(name),
+            Self::Unknown => app.is_none(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ClipsPage {
     search: String,
+    length: Length,
+    date: Date,
+    application: Application,
 }
 
 impl ClipsPage {
@@ -325,26 +488,35 @@ impl ClipsPage {
                     let _ = std::fs::create_dir_all(&folder);
                     let _ = open_file(&folder);
                 }
-                let search = TextEdit::singleline(&mut self.search)
-                    .hint_text("Search")
-                    .desired_width(180.0);
-                ui.add(search);
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         if library.files.is_empty() {
             none_yet(ui, app);
             return;
         }
+        library.read_facts(ui.ctx());
+        self.filters(ui, library);
+        ui.add_space(6.0);
         let wanted = self.search.trim().to_lowercase();
+        let t = local_time();
+        let passed = [(t.hour, 3600), (t.minute, 60), (t.second, 1)];
+        let passed = passed.map(|(n, unit)| u64::from(n) * unit).iter().sum();
+        let today = SystemTime::now() - Duration::from_secs(passed);
         let found: Vec<SavedFile> = library
             .files
             .iter()
-            .filter(|f| f.name.to_lowercase().contains(&wanted))
+            .filter(|f| {
+                let facts = library.facts(f);
+                f.name.to_lowercase().contains(&wanted)
+                    && self.length.has(facts.length)
+                    && self.date.has(f.modified, today)
+                    && self.application.has(facts.app.as_deref())
+            })
             .cloned()
             .collect();
         if found.is_empty() {
-            ui.label(format!("No clip is called \"{}\".", self.search.trim()));
+            ui.label("No clip matches. Change or clear the filters above.");
             return;
         }
         ui.spacing_mut().item_spacing.y = GAP;
@@ -364,6 +536,50 @@ impl ClipsPage {
     }
 }
 
+impl ClipsPage {
+    fn filters(&mut self, ui: &mut Ui, library: &Library) {
+        let mut names: Vec<String> = library
+            .files
+            .iter()
+            .filter_map(|f| library.facts(f).app)
+            .collect();
+        names.sort_by_cached_key(|n| n.to_lowercase());
+        names.dedup();
+        let mut applications = vec![Application::Any];
+        applications.extend(names.into_iter().map(Application::Named));
+        applications.push(Application::Unknown);
+
+        ui.horizontal(|ui| {
+            let search = TextEdit::singleline(&mut self.search)
+                .hint_text("Search by name")
+                .desired_width(200.0);
+            ui.add(search);
+            choice(ui, "Length", &mut self.length, &Length::ALL, |l| {
+                l.name().into()
+            });
+            choice(ui, "Date", &mut self.date, &Date::ALL, |d| d.name().into());
+            choice(
+                ui,
+                "Application",
+                &mut self.application,
+                &applications,
+                |a| match a {
+                    Application::Any => "Any application".into(),
+                    Application::Named(name) => name.clone(),
+                    Application::Unknown => "Unknown application".into(),
+                },
+            );
+            let is_filtered = !self.search.is_empty()
+                || self.length != Length::Any
+                || self.date != Date::Any
+                || self.application != Application::Any;
+            if is_filtered && ui.button("Clear").clicked() {
+                *self = Self::default();
+            }
+        });
+    }
+}
+
 pub fn none_yet(ui: &mut Ui, app: &App<'_>) {
     let config = app.controller.config();
     ui.heading("No clips yet");
@@ -377,6 +593,38 @@ pub fn none_yet(ui: &mut Ui, app: &App<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_sort_clips_into_the_right_group() {
+        let secs = |s| Some(Ticks::from_secs(s));
+        for (seconds, length) in [
+            (5, Length::Short),
+            (30, Length::Medium),
+            (120, Length::Long),
+            (4000, Length::VeryLong),
+        ] {
+            let fits = Length::ALL.into_iter().filter(|l| l.has(secs(seconds)));
+            assert_eq!(fits.collect::<Vec<_>>(), [Length::Any, length]);
+        }
+        assert!(Length::Any.has(None) && !Length::Short.has(None));
+        let today = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 * 86_400);
+        let fits = |hours: i64| {
+            let time = if hours < 0 {
+                today - Duration::from_secs(hours.unsigned_abs() * 3600)
+            } else {
+                today + Duration::from_secs(hours as u64 * 3600)
+            };
+            let fits = Date::ALL.into_iter().filter(|d| d.has(time, today));
+            fits.skip(1).collect::<Vec<_>>()
+        };
+        assert_eq!(fits(3), [Date::Today, Date::Week, Date::Month]);
+        assert_eq!(fits(-3), [Date::Yesterday, Date::Week, Date::Month]);
+        assert_eq!(fits(-24 * 10), [Date::Month]);
+        assert_eq!(fits(-24 * 40), [Date::Older]);
+        let game = Application::Named("Game".into());
+        assert!(game.has(Some("Game")) && !game.has(None) && !game.has(Some("Other")));
+        assert!(Application::Unknown.has(None));
+    }
 
     #[test]
     fn lists_only_finished_videos() {

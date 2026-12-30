@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use slipstream_core::Ticks;
-use slipstream_media::{Compositor, Sprite, VideoReader};
+use slipstream_media::{Compositor, PictureReader, Sprite};
 use slipstream_project::{Clip, ClipId, Project};
 use slipstream_win::{BgraTexture, Device};
 
@@ -29,7 +29,7 @@ type Key = (ClipId, PathBuf);
 pub struct Renderer {
     device: Device,
     compositor: Compositor,
-    readers: Loader<Key, VideoReader>,
+    readers: Loader<Key, PictureReader>,
 }
 
 fn key(clip: &Clip) -> Key {
@@ -64,7 +64,7 @@ impl Renderer {
             let Some(clip) = layer.clips.iter().find(|c| c.contains(time)) else {
                 continue;
             };
-            if clip.media.picture.is_none() {
+            if clip.picture().is_none() {
                 continue;
             }
             let key = key(clip);
@@ -88,7 +88,7 @@ impl Renderer {
     }
 
     fn manage(&mut self, project: &Project, time: Ticks) {
-        let shown = || project.clips().filter(|c| c.media.picture.is_some());
+        let shown = || project.clips().filter(|c| c.picture().is_some());
         let is_near = |c: &Clip| c.start - AHEAD <= time && time < c.end() + BEHIND;
         for clip in shown().filter(|c| c.start - AHEAD <= time && time < c.end()) {
             let new = key(clip);
@@ -104,7 +104,7 @@ impl Renderer {
             }
             let (path, device) = (clip.media.path.clone(), self.device.clone());
             self.readers
-                .prepare(&new, move || VideoReader::open(&path, &device));
+                .prepare(&new, move || PictureReader::open(&path, &device));
         }
         self.readers
             .retain(|k| shown().any(|c| is_near(c) && key(c) == *k));

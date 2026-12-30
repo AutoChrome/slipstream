@@ -18,6 +18,7 @@ use crate::editor::EditorPage;
 use crate::icons::{self, Icon};
 use crate::replay::ReplayPage;
 use crate::settings::SettingsPage;
+use crate::share::ShareDialog;
 use crate::textures::Textures;
 use crate::theme::{DEEP_BLUE, INK, PALE_BLUE, RED, SIGN_BLUE, WHITE, YELLOW, bold, regular};
 use crate::widgets::{on_blue, sign_line, wide_button};
@@ -45,6 +46,7 @@ pub enum Go {
     Page(Page),
     /// Open a clip in the editor.
     Edit(PathBuf),
+    Share(PathBuf),
 }
 
 /// What every page needs.
@@ -100,6 +102,9 @@ pub(crate) struct Window<'a> {
     clips: ClipsPage,
     pub(crate) editor: EditorPage,
     settings: SettingsPage,
+    share: Option<ShareDialog>,
+    /// Closed while its upload goes on.
+    hidden_share: Option<ShareDialog>,
 }
 
 impl<'a> Window<'a> {
@@ -125,8 +130,10 @@ impl<'a> Window<'a> {
             cards: Cards::default(),
             replay: ReplayPage::new(&config),
             clips: ClipsPage::default(),
-            editor: EditorPage::new(controller.projects_folder()),
+            editor: EditorPage::new(controller.projects_folder(), controller.library_folder()),
             settings: SettingsPage::new(config),
+            share: None,
+            hidden_share: None,
         })
     }
 }
@@ -197,12 +204,29 @@ impl Window<'_> {
                     Page::Settings => self.settings.show(ui, app.controller),
                 }
                 cards.questions(ui, app, library);
+                if let Some(mut share) = self.share.take() {
+                    if share.show(ui, app) {
+                        self.share = Some(share);
+                    } else if app.controller.share_progress().is_some() {
+                        self.hidden_share = Some(share);
+                    }
+                }
             });
         match self.app.go.take() {
             Some(Go::Page(page)) => self.open(page),
             Some(Go::Edit(path)) => {
                 self.open(Page::Editor);
                 self.editor.edit_clip(path);
+            }
+            Some(Go::Share(path)) => {
+                let is_same = self.hidden_share.as_ref().is_some_and(|s| s.is_for(&path));
+                self.share = match self.hidden_share.take().filter(|_| is_same) {
+                    Some(share) => Some(share),
+                    None => {
+                        self.app.controller.dismiss_share();
+                        Some(ShareDialog::new(path))
+                    }
+                };
             }
             None => {}
         }
@@ -264,10 +288,27 @@ impl Window<'_> {
             let (dot, text) = match status.state {
                 State::Starting => (PALE_BLUE, "Replay starting".into()),
                 State::Recording => (WHITE, format!("Replay on, {}", format::clock(held))),
+                State::Paused if self.app.controller.waits_for_power() => {
+                    (YELLOW, "Waiting for the charger".into())
+                }
                 State::Paused => (PALE_BLUE, "Replay paused".into()),
                 State::Retrying(_) | State::WindowClosed => (YELLOW, "Replay off".into()),
             };
             state_line(ui, dot, &text);
+            if self.share.is_none()
+                && let Some(progress) = self.app.controller.share_progress()
+            {
+                let text = match (&progress.result, progress.done) {
+                    (Some(Ok(_)), _) => "Clip shared".into(),
+                    (Some(Err(_)), _) => "Clip not shared".into(),
+                    (None, Some(done)) => format!("Sharing, {:.0}%", done * 100.0),
+                    (None, None) => "Sharing".into(),
+                };
+                if on_blue(ui, &text, 14.0, false).clicked() {
+                    let hidden = self.hidden_share.take();
+                    self.share = Some(hidden.unwrap_or_else(|| ShareDialog::new(PathBuf::new())));
+                }
+            }
             if let Some(release) = self.app.controller.update_state().release() {
                 let text = format!("Update to {}", release.version);
                 if on_blue(ui, &text, 14.0, false).clicked() {

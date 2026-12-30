@@ -69,7 +69,16 @@ impl Project {
             self.clips().count() <= MAX_CLIPS,
             "there are too many clips",
         )?;
+        check(
+            self.layers.iter().any(|l| !l.is_audio),
+            "there is no layer for pictures",
+        )?;
         for layer in &self.layers {
+            check(VOLUMES.contains(&layer.volume), "a volume is out of range")?;
+            check(
+                !layer.is_audio || layer.clips.iter().all(|c| c.picture().is_none()),
+                "there is a picture on an audio track",
+            )?;
             let mut end = Ticks::ZERO;
             for clip in &layer.clips {
                 check_clip(clip)?;
@@ -102,6 +111,10 @@ fn check_clip(clip: &Clip) -> Result<(), ProjectError> {
         (
             clip.sounds.len() != media.sounds.len() || clip.sounds.len() > 64,
             "the sound tracks do not match",
+        ),
+        (
+            clip.track.is_some_and(|n| n >= clip.sounds.len()),
+            "a sound track is missing",
         ),
         (
             clip.sounds.iter().any(|s| !VOLUMES.contains(&s.volume)),
@@ -178,6 +191,7 @@ mod tests {
                     fps: 165,
                 }),
                 sounds: vec!["System audio".into()],
+                shown_for: None,
             },
             1,
             Ticks(3_333_333),
@@ -195,6 +209,34 @@ mod tests {
         let project = example();
         project.save(&path).unwrap();
         assert_eq!(Project::load(&path).unwrap(), project);
+
+        let mut project = project;
+        let id = project.clips().next().unwrap().id;
+        project.separate_sound(id);
+        project.layers.last_mut().unwrap().volume = 0.25;
+        let mut image = project.clip(id).unwrap().media.clone();
+        image.shown_for = Some(Ticks::from_secs(2));
+        project.add(image, 0, Ticks::ZERO);
+        project.save(&path).unwrap();
+        assert_eq!(Project::load(&path).unwrap(), project);
+    }
+
+    #[test]
+    fn projects_of_the_first_version_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.toml");
+        example().save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old: String = text
+            .lines()
+            .filter(|l| !l.starts_with("is_audio") && *l != "volume = 1.0")
+            .map(|l| format!("{l}\n"))
+            .collect();
+        // Sounds always had a volume, unlike layers.
+        let old = old.replace("muted = false\n\n", "muted = false\n");
+        let old = old.replace(".sound]]\n", ".sound]]\nvolume = 1.0\n");
+        std::fs::write(&path, old).unwrap();
+        assert_eq!(Project::load(&path).unwrap(), example());
     }
 
     #[test]

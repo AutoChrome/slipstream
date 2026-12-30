@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use slipstream_audio::{AAC_CONFIG, AudioEvent, AudioRecorder, AudioSource, CHANNELS, SAMPLE_RATE};
 use slipstream_buffer::{GopRing, Limits, Snapshot, Stored};
-use slipstream_capture::{CaptureError, Target, WindowId};
+use slipstream_capture::{AppNames, CaptureError, Target, WindowId};
 use slipstream_core::output::write_new_file;
 use slipstream_core::{Packet, Ticks, TrackId, config};
-use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Sample, VideoTrack, write_clip};
+use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Sample, VideoTrack, append_app_name, write_clip};
 use slipstream_win::{adapters, now};
 
 use crate::recording::{ActiveRecording, Outcome};
@@ -201,6 +201,8 @@ impl Replay {
             wanted: None,
             active: None,
             writers: 0,
+            names: AppNames::default(),
+            apps: VecDeque::new(),
         };
         let thread = std::thread::Builder::new()
             .name("replay buffer".into())
@@ -290,6 +292,8 @@ struct Job {
     info: StreamInfo,
     directory: PathBuf,
     name: String,
+    /// What it shows most of the time.
+    app: Option<String>,
 }
 
 struct Worker {
@@ -315,6 +319,9 @@ struct Worker {
     active: Option<ActiveRecording>,
     /// Recordings whose files are not closed yet.
     writers: usize,
+    names: AppNames,
+    /// Which application was used, about once a second.
+    apps: VecDeque<(Ticks, String)>,
 }
 
 impl Worker {
@@ -497,7 +504,8 @@ impl Worker {
         if let Some(active) = self.active.take() {
             // A frozen last image would only pad the file.
             let end = self.ring.received_until(TrackId::Video).unwrap_or(until);
-            active.finish(until.min(end));
+            let app = self.main_app(active.start, end);
+            active.finish(until.min(end), app);
         }
     }
 
@@ -552,6 +560,7 @@ impl Worker {
                 let keyframe = packet.keyframe;
                 self.store(packet);
                 if keyframe {
+                    self.note_app();
                     self.begin_file();
                     self.count_drops();
                     self.publish();
@@ -602,6 +611,35 @@ impl Worker {
                 Err(e) => self.audio_problems.push((source, e.to_string())),
             }
         }
+    }
+
+    fn note_app(&mut self) {
+        let time = now();
+        let app = match self.settings.source {
+            Source::Window(window) => self.names.of_window(window),
+            Source::Screen(_) => self.names.in_front(),
+        };
+        self.apps.extend(app.map(|app| (time, app)));
+        // A recording may go on for longer than the buffer remembers.
+        let recorded = self.active.as_ref().map(|a| a.start);
+        let held = self.ring.gops().next().map(|(start, _)| start);
+        let oldest = [recorded, held].into_iter().flatten().min();
+        while self.apps.front().map(|a| a.0) < oldest {
+            self.apps.pop_front();
+        }
+    }
+
+    /// The application used most between two times.
+    fn main_app(&self, from: Ticks, to: Ticks) -> Option<String> {
+        let mut counts: Vec<(&str, usize)> = vec![];
+        for (_, app) in self.apps.iter().filter(|(t, _)| (from..=to).contains(t)) {
+            match counts.iter_mut().find(|(name, _)| name == app) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((app, 1)),
+            }
+        }
+        let most = counts.into_iter().max_by_key(|(_, count)| *count);
+        most.map(|(name, _)| name.to_owned())
     }
 
     fn count_drops(&mut self) {
@@ -721,12 +759,14 @@ impl Worker {
         };
         let snapshot = self.ring.snapshot(until, save.recent).ok_or(EMPTY)?;
         let info = self.info.clone().ok_or(EMPTY)?;
+        let app = self.main_app(snapshot.start, snapshot.end);
         self.jobs
             .try_send(Job {
                 snapshot,
                 info,
                 directory: self.settings.directory.clone(),
                 name: save.name,
+                app,
             })
             .map_err(|_| "too many clips are already being saved")?;
         self.saving += 1;
@@ -820,7 +860,9 @@ fn write(job: Job) -> Result<SavedClip, Mp4Error> {
     let length = job.snapshot.end - job.snapshot.start;
     let clip = clip_from_snapshot(job.snapshot, job.info);
     let path = write_new_file::<Mp4Error>(&job.directory, &job.name, "mp4", |file| {
-        write_clip(file, clip)
+        write_clip(file, clip)?;
+        append_app_name(file, job.app.as_deref().unwrap_or_default())?;
+        Ok(())
     })?;
     Ok(SavedClip { path, length })
 }

@@ -13,11 +13,14 @@ use slipstream_editor::{Export, ExportSettings, Progress};
 use slipstream_engine::{Event, Replay, ReplaySettings, SavedClip, Source, State, Status};
 use slipstream_project::Project;
 use slipstream_shell::{
-    Action, Bindings, Clock, Shell, TrayState, local_time, total_ram, videos_folder,
+    Action, Bindings, Clock, PowerSource, Shell, TrayState, local_time, power_source, total_ram,
+    videos_folder,
 };
 use slipstream_update::Version;
 use slipstream_win::now;
 
+use crate::accounts::Accounts;
+use crate::sharing::{self, Folders, Outcome, Sharing, Task};
 use crate::updater::{Host, UpdateState, Updater};
 use crate::{AnyError, format};
 
@@ -50,6 +53,11 @@ struct Current {
     /// Goes up with every saved clip, so the window knows to list them again.
     saves: u64,
     was_working: bool,
+    power: PowerSource,
+    /// What the user last chose, apart from the battery.
+    user_paused: bool,
+    /// Paused until the device is plugged in.
+    waits_for_power: bool,
     explained_tray: bool,
     /// Start the program again after quitting, as it was updated.
     restart: bool,
@@ -64,6 +72,8 @@ struct Inner {
     current: Mutex<Current>,
     ui: Sender<UiMessage>,
     export: Mutex<Option<Export>>,
+    accounts: Mutex<Accounts>,
+    sharing: Mutex<Option<Sharing>>,
     /// Present while the window is open.
     window: Mutex<Option<egui::Context>>,
     /// Set right after everything else has started.
@@ -72,6 +82,12 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct Controller(Arc<Inner>);
+
+impl Current {
+    fn is_power_missing(&self) -> bool {
+        self.config.power.only_plugged_in && self.power.on_battery
+    }
+}
 
 impl Controller {
     pub fn start(path: PathBuf, ui: Sender<UiMessage>) -> Result<Self, AnyError> {
@@ -82,10 +98,13 @@ impl Controller {
 
         let (inputs, received) = channel();
         let actions = inputs.clone();
-        let shell = Shell::start(tray_state(&config, &Status::default()), move |action| {
-            // The time is taken here, so a clip ends when the key was pressed.
-            let _ = actions.send(Input::Action(action, now()));
-        })?;
+        let shell = Shell::start(
+            tray_state(&config, &Status::default(), false),
+            move |action| {
+                // The time is taken here, so a clip ends when the key was pressed.
+                let _ = actions.send(Input::Action(action, now()));
+            },
+        )?;
         let unavailable = shell.bind(Some(bindings(&config)));
         let replay = Replay::start(
             replay_settings(&config, &source, &default_folder, total_ram),
@@ -95,6 +114,8 @@ impl Controller {
         )?;
 
         let controller = Self(Arc::new(Inner {
+            accounts: Mutex::new(Accounts::load(&path.with_file_name("accounts"))),
+            sharing: Mutex::new(None),
             path,
             default_folder,
             total_ram,
@@ -107,6 +128,9 @@ impl Controller {
                 notice,
                 saves: 0,
                 was_working: true,
+                power: power_source(),
+                user_paused: false,
+                waits_for_power: false,
                 explained_tray: false,
                 restart: false,
             }),
@@ -115,6 +139,7 @@ impl Controller {
             window: Mutex::new(None),
             updater: OnceLock::new(),
         }));
+        controller.follow_power();
         let stamp = controller.0.path.with_file_name("last-update-check");
         let updater = Updater::start(stamp, controller.clone())?;
         let _ = controller.0.updater.set(updater);
@@ -130,6 +155,8 @@ impl Controller {
         // Taken out first, as the export's thread may be waiting for the lock.
         let export = lock(&self.0.export).take();
         drop(export);
+        let sharing = lock(&self.0.sharing).take();
+        drop(sharing);
         self.0.replay.stop();
         self.0.shell.close();
     }
@@ -144,6 +171,7 @@ impl Controller {
                 Input::Action(Action::Open, _) => self.tell_ui(UiMessage::Show),
                 Input::Action(Action::Quit, _) => self.tell_ui(UiMessage::Quit),
                 Input::Action(Action::TogglePause, _) => self.toggle_pause(),
+                Input::Action(Action::PowerChanged, _) => self.power_changed(power_source()),
                 Input::Action(Action::ToggleRecording, time) => self.toggle_recording(time),
                 Input::Action(Action::SaveAll, time) => self.save(time, None),
                 Input::Action(Action::SaveRecent, time) => {
@@ -238,7 +266,11 @@ impl Controller {
         };
         let is_new = {
             let mut current = self.current();
-            self.0.shell.set_state(tray_state(&current.config, &status));
+            self.0.shell.set_state(tray_state(
+                &current.config,
+                &status,
+                current.waits_for_power,
+            ));
             let was_working = std::mem::replace(&mut current.was_working, problem.is_none());
             was_working && problem.is_some()
         };
@@ -298,8 +330,66 @@ impl Controller {
         self.save(now(), seconds);
     }
 
+    pub fn power(&self) -> PowerSource {
+        self.current().power
+    }
+
+    pub fn waits_for_power(&self) -> bool {
+        self.current().waits_for_power
+    }
+
+    pub fn power_changed(&self, power: PowerSource) {
+        // Also called when the battery's level changes.
+        if std::mem::replace(&mut self.current().power, power) != power {
+            self.follow_power();
+        }
+    }
+
+    /// Pauses or resumes, if the device runs on its battery and the user does
+    /// not want to record then. A recording to a file is finished and kept.
+    fn follow_power(&self) {
+        let was_active = {
+            let mut current = self.current();
+            let is_missing = current.is_power_missing();
+            if is_missing == current.waits_for_power {
+                return;
+            }
+            current.waits_for_power = is_missing;
+            if is_missing {
+                self.0.replay.set_paused(true);
+            } else if !current.user_paused {
+                self.0.replay.set_paused(false);
+            }
+            !current.user_paused || self.status().recording.is_some()
+        };
+        if self.waits_for_power() && was_active {
+            self.notify_if_unseen(
+                "Slipstream is paused",
+                "It goes on when you plug in. You can still save what is in memory.",
+                false,
+            );
+        }
+        self.repaint();
+    }
+
+    /// Tells the user why nothing can be recorded now, if so.
+    fn refuse_without_power(&self) -> bool {
+        let is_missing = self.waits_for_power();
+        if is_missing {
+            let text = "Plug in to record, or allow recording on battery in Settings.";
+            // The replay page says so anyway, but this may be a hotkey.
+            self.0.shell.notify("Not recording", text);
+        }
+        is_missing
+    }
+
     pub fn toggle_pause(&self) {
-        match self.status().state {
+        if self.refuse_without_power() {
+            return;
+        }
+        let state = self.status().state;
+        self.current().user_paused = !matches!(state, State::Paused | State::WindowClosed);
+        match state {
             State::Paused => self.0.replay.set_paused(false),
             State::WindowClosed => {
                 // That window will not come back, so return to the screen.
@@ -312,6 +402,12 @@ impl Controller {
     }
 
     pub fn resume_replay(&self) {
+        let mut current = self.current();
+        current.user_paused = false;
+        // It starts by itself once plugged in.
+        if current.waits_for_power {
+            return;
+        }
         self.0.replay.set_paused(false);
     }
 
@@ -319,6 +415,9 @@ impl Controller {
     pub fn toggle_recording(&self, time: Ticks) {
         if self.status().recording.is_some() {
             self.0.replay.stop_recording(time);
+            return;
+        }
+        if self.refuse_without_power() {
             return;
         }
         if self.status().state == State::WindowClosed {
@@ -391,6 +490,75 @@ impl Controller {
         }
     }
 
+    pub fn accounts(&self) -> Accounts {
+        lock(&self.0.accounts).clone()
+    }
+
+    pub fn change_accounts(&self, change: impl FnOnce(&mut Accounts)) -> Result<(), String> {
+        let mut accounts = lock(&self.0.accounts);
+        change(&mut accounts);
+        accounts
+            .save(&self.0.path.with_file_name("accounts"))
+            .map_err(|e| format!("It could not be stored: {e}"))
+    }
+
+    /// Sends a clip somewhere, which goes on if the window is closed. Only one
+    /// is sent at a time.
+    pub fn start_share(&self, file: PathBuf, task: Task) -> Result<(), String> {
+        let mut sharing = lock(&self.0.sharing);
+        let is_running = |s: &Sharing| s.progress().result.is_none();
+        if sharing.as_ref().is_some_and(is_running) {
+            return Err("Another clip is still being shared.".into());
+        }
+        let folders = Folders {
+            temporary: self.0.path.with_file_name("sharing"),
+            lasting: self.folder(&self.config()).join("To upload"),
+        };
+        let controller = self.clone();
+        let started = Sharing::start(file, task, folders, move || controller.share_changed());
+        // The old one has ended, so dropping it does not wait.
+        *sharing = Some(started.map_err(|e| format!("It could not start: {e}"))?);
+        Ok(())
+    }
+
+    fn share_changed(&self) {
+        let progress = self.share_progress();
+        match progress.and_then(|p| p.result.filter(|_| !p.is_cancelled)) {
+            Some(Ok(Outcome::Connected(account))) => {
+                if let Err(e) = self.change_accounts(|a| a.youtube = Some(account)) {
+                    self.current().notice = Some(Notice::Problem(e));
+                }
+            }
+            Some(Ok(Outcome::Published(text, _))) => {
+                self.notify_if_unseen("Clip shared", &text, false);
+            }
+            Some(Err(reason)) => self.notify_if_unseen("Clip not shared", &reason, true),
+            _ => {}
+        }
+        self.repaint();
+    }
+
+    pub fn share_progress(&self) -> Option<sharing::Progress> {
+        lock(&self.0.sharing).as_ref().map(Sharing::progress)
+    }
+
+    pub fn cancel_share(&self) {
+        if let Some(sharing) = &*lock(&self.0.sharing) {
+            sharing.cancel();
+        }
+    }
+
+    /// Forgets one that has ended.
+    pub fn dismiss_share(&self) {
+        let mut sharing = lock(&self.0.sharing);
+        if sharing
+            .as_ref()
+            .is_some_and(|s| s.progress().result.is_some())
+        {
+            *sharing = None;
+        }
+    }
+
     pub fn update_state(&self) -> UpdateState {
         self.0
             .updater
@@ -424,6 +592,11 @@ impl Controller {
         self.0.path.with_file_name("projects")
     }
 
+    /// Where sound effects and memes are kept.
+    pub fn library_folder(&self) -> PathBuf {
+        self.0.path.with_file_name("library")
+    }
+
     /// Changes what is recorded. A choice of screen is remembered. A window
     /// cannot be, as it has no lasting identity.
     pub fn set_source(&self, source: Source) {
@@ -447,6 +620,8 @@ impl Controller {
         current.unavailable = self.0.shell.bind(Some(bindings(&config)));
         current.config = config;
         self.configure_replay(&current);
+        drop(current);
+        self.follow_power();
         Ok(())
     }
 
@@ -501,7 +676,8 @@ impl Host for Controller {
 
     fn is_busy(&self) -> bool {
         let is_exporting = self.export_progress().is_some_and(|p| p.result.is_none());
-        is_exporting || self.status().recording.is_some()
+        let is_sharing = self.share_progress().is_some_and(|p| p.result.is_none());
+        is_exporting || is_sharing || self.status().recording.is_some()
     }
 
     fn changed(&self) {
@@ -576,10 +752,11 @@ fn replay_settings(
     }
 }
 
-fn tray_state(config: &Config, status: &Status) -> TrayState {
+fn tray_state(config: &Config, status: &Status, waits_for_power: bool) -> TrayState {
     let (tooltip, is_active, can_pause) = match &status.state {
         _ if status.recording.is_some() => ("Slipstream: recording", true, true),
         State::Starting | State::Recording => ("Slipstream: replay is on", true, true),
+        State::Paused if waits_for_power => ("Slipstream: paused until you plug in", false, false),
         State::Paused => ("Slipstream: replay is paused", false, false),
         State::Retrying(_) => ("Slipstream: cannot capture, trying again", false, true),
         State::WindowClosed => ("Slipstream: the captured window has closed", false, false),

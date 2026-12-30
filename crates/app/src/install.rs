@@ -212,13 +212,20 @@ fn delete_program(folder: &Path) -> io::Result<()> {
 
 /// Leaves anything else in there, such as clips that the user saved there.
 fn delete_settings(folder: &Path) -> io::Result<()> {
-    for name in ["config.toml", "config.broken.toml", "last-update-check"] {
+    for name in [
+        "config.toml",
+        "config.broken.toml",
+        "last-update-check",
+        "accounts",
+    ] {
         delete(&folder.join(name))?;
     }
     match std::fs::remove_dir_all(folder.join("projects")) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
+    let _ = std::fs::remove_dir_all(folder.join("sharing"));
+    slipstream_library::remove_built_in(&folder.join("library"));
     let _ = std::fs::remove_dir(folder);
     Ok(())
 }

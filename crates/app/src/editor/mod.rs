@@ -3,11 +3,11 @@
 mod export;
 mod inspector;
 mod preview;
+mod shelf;
 mod timeline;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
@@ -19,7 +19,6 @@ use slipstream_core::Ticks;
 use slipstream_core::output::{rename_file, sanitise_stem};
 use slipstream_editor::{Player, Size};
 use slipstream_project::{ClipId, History, Media, Project};
-use slipstream_shell::pick_media;
 
 use crate::clips::{Library, paint_covering};
 use crate::format;
@@ -53,6 +52,8 @@ pub struct EditorPage {
     wanted: Option<PathBuf>,
     question: Option<Question>,
     problem: Option<String>,
+    /// Where the sound effects and memes are.
+    shelves: PathBuf,
 }
 
 /// The project being edited.
@@ -72,7 +73,7 @@ struct Open {
     imported: Vec<PathBuf>,
     /// Files on their way to the timeline, and where to: a layer and a time.
     adding: Vec<(PathBuf, Option<(usize, Ticks)>)>,
-    chosen: Option<Receiver<Vec<PathBuf>>>,
+    shelf: shelf::Shelf,
     view: timeline::View,
     preview: preview::Preview,
     export: Option<ExportDialog>,
@@ -83,8 +84,9 @@ struct Open {
 pub(super) struct Dragged(pub PathBuf);
 
 impl EditorPage {
-    pub fn new(folder: PathBuf) -> Self {
+    pub fn new(folder: PathBuf, shelves: PathBuf) -> Self {
         Self {
+            shelves,
             folder,
             projects: vec![],
             read: None,
@@ -122,6 +124,7 @@ impl EditorPage {
             open.player = None;
             open.given = None;
             open.preview.clear();
+            open.shelf.rest();
         }
     }
 
@@ -135,7 +138,9 @@ impl EditorPage {
     fn open_project(&mut self, path: &Path) {
         self.problem = None;
         match Project::load(path) {
-            Ok(project) => self.open = Some(Open::new(path.into(), project)),
+            Ok(project) => {
+                self.open = Some(Open::new(path.into(), project, self.shelves.clone()));
+            }
             Err(e) => self.problem = Some(format!("The project could not be opened: {e}")),
         }
     }
@@ -150,7 +155,7 @@ impl EditorPage {
             .find(|p| !p.exists());
         let Some(path) = free else { return };
         match project.save(&path) {
-            Ok(()) => self.open = Some(Open::new(path, project)),
+            Ok(()) => self.open = Some(Open::new(path, project, self.shelves.clone())),
             Err(e) => self.problem = Some(format!("The project could not be saved: {e}")),
         }
     }
@@ -339,7 +344,8 @@ fn projects(folder: &Path) -> Vec<ProjectFile> {
 
 /// Takes on the size and frame rate of the first clip.
 fn adopt(project: &mut Project, media: &Media) {
-    let Some(picture) = media.picture.filter(|_| project.is_empty()) else {
+    let has_footage = project.clips().any(|c| c.picture().is_some());
+    let Some(picture) = media.picture.filter(|_| !has_footage && !media.is_image()) else {
         return;
     };
     let before = (project.width, project.height, project.fps);
@@ -351,8 +357,18 @@ fn adopt(project: &mut Project, media: &Media) {
     }
 }
 
+/// Images that are not meant to cover the whole picture start out smaller.
+fn sticker_size(project: &Project, id: ClipId) -> Option<f32> {
+    let media = &project.clip(id)?.media;
+    let picture = media.picture.filter(|_| media.is_image())?;
+    let own = picture.width as f32 / picture.height as f32;
+    let whole = project.width as f32 / project.height as f32;
+    let covers = (own / whole - 1.0).abs() < 0.05;
+    (!covers).then_some(0.4)
+}
+
 impl Open {
-    fn new(path: PathBuf, project: Project) -> Self {
+    fn new(path: PathBuf, project: Project, shelves: PathBuf) -> Self {
         let name = path.file_stem().unwrap_or_default();
         let history = History::new(project);
         Self {
@@ -367,7 +383,7 @@ impl Open {
             picking: None,
             imported: vec![],
             adding: vec![],
-            chosen: None,
+            shelf: shelf::Shelf::new(shelves),
             view: timeline::View::default(),
             preview: preview::Preview::default(),
             export: None,
@@ -421,14 +437,14 @@ impl Open {
             .inner;
         Panel::bottom("editor timeline")
             .resizable(true)
-            .default_size(278.0)
+            .default_size(310.0)
             .size_range(170.0..=520.0)
             .frame(bar.inner_margin(Margin::symmetric(0, 6)))
             .show(ui, |ui| self.timeline(ui, app));
         Panel::left("editor clips")
             .resizable(true)
-            .default_size(226.0)
-            .size_range(170.0..=380.0)
+            .default_size(254.0)
+            .size_range(244.0..=400.0)
             .frame(bar)
             .show(ui, |ui| self.sources(ui, app, library));
         Panel::right("editor inspector")
@@ -548,43 +564,6 @@ impl Open {
         .inner
     }
 
-    /// The clips and other files that can be put on the timeline.
-    fn sources(&mut self, ui: &mut Ui, app: &mut App<'_>, library: &Library) {
-        ui.horizontal(|ui| {
-            ui.heading("Clips");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let import = ui
-                    .button("Import")
-                    .on_hover_text("Add other videos or sound. You can also drop files here.");
-                if import.clicked() && self.chosen.is_none() {
-                    let (answer, chosen) = channel();
-                    let ctx = ui.ctx().clone();
-                    // On its own thread, so the window keeps working meanwhile.
-                    std::thread::spawn(move || {
-                        let _ = answer.send(pick_media().unwrap_or_default());
-                        ctx.request_repaint();
-                    });
-                    self.chosen = Some(chosen);
-                }
-            });
-        });
-        let imported = self.imported.iter();
-        let own = library.files.iter().map(|f| &f.path);
-        let files: Vec<PathBuf> = imported.chain(own).cloned().collect();
-        if files.is_empty() {
-            ui.label("Clips you save appear here. Import adds other files.");
-            return;
-        }
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ScrollArea::vertical()
-            .auto_shrink(false)
-            .show_rows(ui, 46.0, files.len(), |ui, range| {
-                for path in &files[range] {
-                    self.source(ui, app, path);
-                }
-            });
-    }
-
     fn source(&mut self, ui: &mut Ui, app: &mut App<'_>, path: &Path) {
         let size = vec2(ui.available_width() - 10.0, 46.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -650,15 +629,7 @@ impl Open {
     /// Collects files that were chosen or dropped, and adds those that have
     /// been looked into.
     fn take_files(&mut self, ctx: &egui::Context, app: &App<'_>) {
-        let mut new = vec![];
-        match self.chosen.as_ref().map(Receiver::try_recv) {
-            Some(Ok(files)) => {
-                new = files;
-                self.chosen = None;
-            }
-            Some(Err(TryRecvError::Disconnected)) => self.chosen = None,
-            _ => {}
-        }
+        let mut new = self.shelf.chosen_clips();
         new.extend(ctx.input(|i| {
             let dropped = i.raw.dropped_files.iter();
             dropped.map(|f| f.path().to_owned()).collect::<Vec<_>>()
@@ -690,20 +661,33 @@ impl Open {
         self.history.edit(|project| {
             adopt(project, &media);
             let (layer, start) = place.unwrap_or_else(|| {
-                if media.picture.is_some() {
-                    let end = project.layers[0].clips.last().map(|c| c.end());
-                    return (0, end.unwrap_or_default());
+                let end = time + media.natural_length();
+                if media.picture.is_none() {
+                    return (project.free_audio_track(time, end), time);
                 }
-                // Sound goes under what is there, from the current time.
-                let end = time + media.length;
-                let is_free = |layer: &slipstream_project::Layer| {
-                    let mut clips = layer.clips.iter();
+                let layers = project.layers.iter().enumerate();
+                let mut pictures = layers.filter(|(_, l)| !l.is_audio);
+                let (first, footage) = pictures.next().unwrap_or((0, &project.layers[0]));
+                if !media.is_image() {
+                    let end = footage.clips.last().map(|c| c.end());
+                    return (first, end.unwrap_or_default());
+                }
+                // Images go on top of what is there, at the current time.
+                let mut free = pictures.filter(|(_, l)| {
+                    let mut clips = l.clips.iter();
                     clips.all(|c| c.end() <= time || c.start >= end)
-                };
-                let free = (1..project.layers.len()).find(|n| is_free(&project.layers[*n]));
+                });
+                let free = free.next().map(|(n, _)| n);
                 (free.unwrap_or(project.layers.len()), time)
             });
-            added = Some(project.add(media, layer, start));
+            let id = project.add(media, layer, start);
+            if let Some(size) = sticker_size(project, id) {
+                project
+                    .clip_mut(id)
+                    .into_iter()
+                    .for_each(|c| c.look.scale = size);
+            }
+            added = Some(id);
         });
         self.selected = added;
         self.view.is_fitted = false;
@@ -833,7 +817,13 @@ impl Open {
                     let layer = Button::new("Add layer");
                     if ui.add(layer).clicked() {
                         self.history.edit(|p| {
-                            p.add_layer();
+                            let _ = p.add_layer();
+                        });
+                    }
+                    let track = Button::new("Add audio track");
+                    if ui.add(track).clicked() {
+                        self.history.edit(|p| {
+                            let _ = p.add_audio_track();
                         });
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

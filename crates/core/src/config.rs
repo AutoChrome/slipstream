@@ -23,6 +23,9 @@ pub struct Config {
     pub output: Output,
     pub hotkeys: Hotkeys,
     pub updates: Updates,
+    /// Only written if changed, as older versions do not know it.
+    #[serde(skip_serializing_if = "Power::is_default")]
+    pub power: Power,
     /// Allows more detail in the log. Off by default for privacy.
     pub debug_logging: bool,
 }
@@ -113,6 +116,20 @@ pub struct Updates {
     /// Ask GitHub once a day whether there is a new version. Nothing is
     /// installed without asking the user.
     pub automatic: bool,
+}
+
+/// Only matters on devices with a battery.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Power {
+    /// Pause while the device runs on its battery.
+    pub only_plugged_in: bool,
+}
+
+impl Power {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for Updates {

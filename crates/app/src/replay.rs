@@ -92,6 +92,10 @@ impl ReplayPage {
             ui.add_space(8.0);
             self.source_menu(ui, controller);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // It resumes by itself when plugged in.
+                if controller.waits_for_power() {
+                    return;
+                }
                 let (text, hint) = if is_active {
                     ("Pause", "What is in memory stays until you resume")
                 } else {
@@ -217,6 +221,12 @@ impl ReplayPage {
                     .into(),
             ),
             _ => {}
+        }
+        if controller.waits_for_power() {
+            problems.push(
+                "This device runs on battery. Recording starts again when you plug it in. You can change that in Settings."
+                    .into(),
+            );
         }
         problems.extend(status.audio_problems.iter().cloned());
         if status.is_byte_limited {
