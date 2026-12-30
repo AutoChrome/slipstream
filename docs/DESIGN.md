@@ -205,6 +205,23 @@ The name of the program in front, from its file's description, is noted at every
 keyframe. The most frequent one goes into a `uuid` box at the end of the file, which
 players skip. Window titles are never used, as they can be private.
 
+## Which applications to record
+
+`watch::decide` chooses between three modes: always, only while one of a list is open
+(recording just its window), or except while one of a list is open. The battery rule
+comes first, and then the mode. The user's own pause works on top of both, until a
+chosen application is closed or opened again.
+
+- "Open" means having a visible window. While a list is in use, the windows are listed
+  once a second, which takes under half a millisecond. Otherwise nothing is checked.
+- `core::app_name::compare` allows other spacing, capitals, extra words and a typing
+  mistake. It looks at the names of programs and not at titles, or a web page about a
+  game would count as the game. Java programs all have the same name, so for those
+  alone the title is used.
+- An exact name beats a close one, so a launcher gives way to its game, but never in
+  the middle of a recording.
+- While something is on hold, recording by hand is refused with the reason.
+
 ## Power
 
 Windows tells the tray's window when the charger is plugged in or out. If the user

@@ -25,6 +25,7 @@ mod theme;
 #[cfg(test)]
 mod ui_tests;
 mod updater;
+mod watch;
 mod widgets;
 mod window;
 

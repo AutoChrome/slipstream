@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -11,11 +11,11 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId,
+    FindWindowExW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
 };
 use windows::core::{HSTRING, PWSTR, w};
 
-use crate::WindowId;
+use crate::{WindowId, open_windows};
 
 /// Parts of Windows that say nothing about what is on screen.
 const IGNORED: [&str; 5] = [
@@ -26,6 +26,53 @@ const IGNORED: [&str; 5] = [
     "lockapp.exe",
 ];
 const LONGEST: usize = 60;
+/// Run programs of many kinds, so only the window can tell which one it is.
+const RUNTIMES: [&str; 2] = ["java", "javaw"];
+
+/// An application with a window. Its name can come from the title, so it must
+/// never be logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApp {
+    pub window: WindowId,
+    pub name: String,
+    /// Name of the program's file, if that says anything.
+    pub file: Option<String>,
+    /// In pixels.
+    pub area: i64,
+    pub is_minimised: bool,
+}
+
+/// Applications with a window, frontmost first. One can be there repeatedly.
+pub fn open_apps(names: &mut AppNames) -> Vec<OpenApp> {
+    let windows = open_windows().into_iter();
+    windows
+        .filter_map(|w| {
+            let (path, name) = names.look_up(HWND(w.id.0 as *mut _))?;
+            let mut name = name?;
+            let mut file = Some(path.file_stem()?.to_string_lossy().into_owned());
+            let is_runtime = |f: &String| RUNTIMES.iter().any(|r| f.eq_ignore_ascii_case(r));
+            if file.as_ref().is_some_and(is_runtime) {
+                name = tidy(&w.title)?;
+                file = None;
+            }
+            let mut place = RECT::default();
+            // SAFETY: both accept a window that has just closed, and `place` is
+            // writable.
+            let is_minimised = unsafe {
+                let _ = GetWindowRect(HWND(w.id.0 as *mut _), &mut place);
+                IsIconic(HWND(w.id.0 as *mut _)).as_bool()
+            };
+            let side = |from: i32, to: i32| i64::from(to) - i64::from(from);
+            Some(OpenApp {
+                window: w.id,
+                name,
+                file,
+                area: side(place.left, place.right) * side(place.top, place.bottom),
+                is_minimised,
+            })
+        })
+        .collect()
+}
 
 /// Finds names of applications, and remembers them.
 #[derive(Default)]
@@ -44,12 +91,17 @@ impl AppNames {
     }
 
     fn of(&mut self, window: HWND) -> Option<String> {
+        self.look_up(window)?.1
+    }
+
+    fn look_up(&mut self, window: HWND) -> Option<(PathBuf, Option<String>)> {
         let path = program(window)?;
         if !self.0.contains_key(&path) {
             let name = name_of(&path);
             self.0.insert(path.clone(), name);
         }
-        self.0.get(&path).cloned().flatten()
+        let name = self.0.get(&path).cloned().flatten();
+        Some((path, name))
     }
 }
 
@@ -83,6 +135,10 @@ fn name_of(path: &Path) -> Option<String> {
         return None;
     }
     let name = description(path).or_else(|| Some(path.file_stem()?.to_string_lossy().into()))?;
+    tidy(&name)
+}
+
+fn tidy(name: &str) -> Option<String> {
     let name: String = name
         .chars()
         .filter(|c| !c.is_control())
@@ -140,5 +196,6 @@ mod tests {
         let mut names = AppNames::default();
         assert_eq!(names.in_front(), names.in_front());
         assert_eq!(names.of_window(WindowId(0)), None);
+        assert!(open_apps(&mut names).iter().all(|a| !a.name.is_empty()));
     }
 }

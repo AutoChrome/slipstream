@@ -1,13 +1,13 @@
 //! Connects the window, tray, hotkeys and settings to the replay buffer.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use eframe::egui;
 use slipstream_buffer::Limits;
 use slipstream_core::Ticks;
-use slipstream_core::config::{Config, ConfigError, RamPlan};
+use slipstream_core::config::{AppMode, Config, ConfigError, RamPlan};
 use slipstream_core::hotkey::Hotkey;
 use slipstream_editor::{Export, ExportSettings, Progress};
 use slipstream_engine::{Event, Replay, ReplaySettings, SavedClip, Source, State, Status};
@@ -22,6 +22,7 @@ use slipstream_win::now;
 use crate::accounts::Accounts;
 use crate::sharing::{self, Folders, Outcome, Sharing, Task};
 use crate::updater::{Host, UpdateState, Updater};
+use crate::watch::{self, App, Decision, Hold, Watcher};
 use crate::{AnyError, format};
 
 /// Leaves room for the date and time within the longest allowed name.
@@ -54,10 +55,11 @@ struct Current {
     saves: u64,
     was_working: bool,
     power: PowerSource,
-    /// What the user last chose, apart from the battery.
+    /// What the user last chose, apart from `hold`.
     user_paused: bool,
-    /// Paused until the device is plugged in.
-    waits_for_power: bool,
+    hold: Option<Hold>,
+    /// What is recorded, if only certain applications are.
+    app: Option<App>,
     explained_tray: bool,
     /// Start the program again after quitting, as it was updated.
     restart: bool,
@@ -73,6 +75,7 @@ struct Inner {
     ui: Sender<UiMessage>,
     export: Mutex<Option<Export>>,
     accounts: Mutex<Accounts>,
+    watcher: Mutex<Watcher>,
     sharing: Mutex<Option<Sharing>>,
     /// Present while the window is open.
     window: Mutex<Option<egui::Context>>,
@@ -82,12 +85,6 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct Controller(Arc<Inner>);
-
-impl Current {
-    fn is_power_missing(&self) -> bool {
-        self.config.power.only_plugged_in && self.power.on_battery
-    }
-}
 
 impl Controller {
     pub fn start(path: PathBuf, ui: Sender<UiMessage>) -> Result<Self, AnyError> {
@@ -99,7 +96,7 @@ impl Controller {
         let (inputs, received) = channel();
         let actions = inputs.clone();
         let shell = Shell::start(
-            tray_state(&config, &Status::default(), false),
+            tray_state(&config, &Status::default(), None),
             move |action| {
                 // The time is taken here, so a clip ends when the key was pressed.
                 let _ = actions.send(Input::Action(action, now()));
@@ -116,6 +113,7 @@ impl Controller {
         let controller = Self(Arc::new(Inner {
             accounts: Mutex::new(Accounts::load(&path.with_file_name("accounts"))),
             sharing: Mutex::new(None),
+            watcher: Mutex::new(Watcher::new()),
             path,
             default_folder,
             total_ram,
@@ -130,7 +128,8 @@ impl Controller {
                 was_working: true,
                 power: power_source(),
                 user_paused: false,
-                waits_for_power: false,
+                hold: None,
+                app: None,
                 explained_tray: false,
                 restart: false,
             }),
@@ -139,7 +138,7 @@ impl Controller {
             window: Mutex::new(None),
             updater: OnceLock::new(),
         }));
-        controller.follow_power();
+        controller.follow();
         let stamp = controller.0.path.with_file_name("last-update-check");
         let updater = Updater::start(stamp, controller.clone())?;
         let _ = controller.0.updater.set(updater);
@@ -166,7 +165,22 @@ impl Controller {
     }
 
     fn handle_inputs(&self, inputs: Receiver<Input>) {
-        for input in inputs {
+        loop {
+            let watches = self.current().config.apps.mode != AppMode::Always;
+            let input = if watches {
+                inputs.recv_timeout(watch::INTERVAL)
+            } else {
+                inputs.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            // Other events can come more often than that.
+            if watches && lock(&self.0.watcher).is_due() {
+                self.follow();
+            }
+            let input = match input {
+                Ok(input) => input,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             match input {
                 Input::Action(Action::Open, _) => self.tell_ui(UiMessage::Show),
                 Input::Action(Action::Quit, _) => self.tell_ui(UiMessage::Quit),
@@ -265,6 +279,8 @@ impl Controller {
             State::Retrying(reason) => Some(format!(
                 "The screen cannot be captured: {reason}. Slipstream keeps trying."
             )),
+            // That application was closed, which is nothing to warn about.
+            State::WindowClosed if self.current().app.is_some() => None,
             State::WindowClosed => Some(
                 "The window you were recording has closed. You can still save what was recorded."
                     .into(),
@@ -273,11 +289,9 @@ impl Controller {
         };
         let is_new = {
             let mut current = self.current();
-            self.0.shell.set_state(tray_state(
-                &current.config,
-                &status,
-                current.waits_for_power,
-            ));
+            self.0
+                .shell
+                .set_state(tray_state(&current.config, &status, current.hold.as_ref()));
             let was_working = std::mem::replace(&mut current.was_working, problem.is_none());
             was_working && problem.is_some()
         };
@@ -341,35 +355,87 @@ impl Controller {
         self.current().power
     }
 
-    pub fn waits_for_power(&self) -> bool {
-        self.current().waits_for_power
+    /// Why nothing is recorded, apart from the user's own pause.
+    pub fn hold(&self) -> Option<Hold> {
+        self.current().hold.clone()
+    }
+
+    /// The application being recorded, if only certain ones are.
+    pub fn followed_app(&self) -> Option<String> {
+        self.current().app.as_ref().map(|a| a.name.clone())
+    }
+
+    /// Names of applications with a window, for choosing from.
+    pub fn open_apps(&self) -> Vec<String> {
+        let mut names: Vec<_> = lock(&self.0.watcher)
+            .look()
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        names.sort_by_cached_key(|n| n.to_lowercase());
+        names.dedup();
+        names
+    }
+
+    #[cfg(test)]
+    pub fn pretend_open(&self, open: Vec<slipstream_capture::OpenApp>) {
+        lock(&self.0.watcher).pretend(open);
     }
 
     pub fn power_changed(&self, power: PowerSource) {
         // Also called when the battery's level changes.
         if std::mem::replace(&mut self.current().power, power) != power {
-            self.follow_power();
+            self.follow();
         }
     }
 
-    /// Pauses or resumes, if the device runs on its battery and the user does
-    /// not want to record then. A recording to a file is finished and kept.
-    fn follow_power(&self) {
-        let was_active = {
+    /// Pauses or resumes, depending on the charger and on the applications that
+    /// are open. A recording to a file is finished and kept.
+    fn follow(&self) {
+        let looks = self.current().config.apps.mode != AppMode::Always;
+        let open = if looks {
+            lock(&self.0.watcher).look()
+        } else {
+            vec![]
+        };
+        let is_recording = self.status().recording.is_some();
+        let (hold, was_active) = {
             let mut current = self.current();
-            let is_missing = current.is_power_missing();
-            if is_missing == current.waits_for_power {
+            let Decision { hold, app } = watch::decide(
+                &current.config,
+                current.power,
+                &open,
+                current.app.as_ref(),
+                !is_recording,
+            );
+            if hold == current.hold && app == current.app {
                 return;
             }
-            current.waits_for_power = is_missing;
-            if is_missing {
-                self.0.replay.set_paused(true);
+            if app != current.app {
+                current.source = match &app {
+                    Some(app) => Source::Window(app.window),
+                    None => Source::Screen(current.config.capture.screen.clone()),
+                };
+                // A pause was meant for the application that was open then.
+                if app.is_none() || current.app.is_none() {
+                    current.user_paused = false;
+                }
+                current.app = app;
+                self.configure_replay(&current);
+            }
+            let was_active = (!current.user_paused && current.hold.is_none()) || is_recording;
+            let was_held = std::mem::replace(&mut current.hold, hold.clone()).is_some();
+            if hold.is_some() {
+                if !was_held {
+                    self.0.replay.set_paused(true);
+                }
             } else if !current.user_paused {
                 self.0.replay.set_paused(false);
             }
-            !current.user_paused || self.status().recording.is_some()
+            (hold, was_active)
         };
-        if self.waits_for_power() && was_active {
+        // Expected whenever an application is opened or closed, but not here.
+        if hold == Some(Hold::Power) && was_active {
             self.notify_if_unseen(
                 "Slipstream is paused",
                 "It goes on when you plug in. You can still save what is in memory.",
@@ -380,18 +446,26 @@ impl Controller {
     }
 
     /// Tells the user why nothing can be recorded now, if so.
-    fn refuse_without_power(&self) -> bool {
-        let is_missing = self.waits_for_power();
-        if is_missing {
-            let text = "Plug in to record, or allow recording on battery in Settings.";
+    fn refuse(&self) -> bool {
+        self.follow();
+        let hold = self.hold();
+        if let Some(hold) = &hold {
             // The replay page says so anyway, but this may be a hotkey.
-            self.notify("Not recording", text);
+            self.notify("Not recording", &hold.explanation());
         }
-        is_missing
+        hold.is_some()
+    }
+
+    /// A window that has closed will not come back, so return to the screen.
+    fn leave_closed_window(&self) {
+        let config = self.config();
+        if config.apps.mode != AppMode::Only {
+            self.set_source(Source::Screen(config.capture.screen));
+        }
     }
 
     pub fn toggle_pause(&self) {
-        if self.refuse_without_power() {
+        if self.refuse() {
             return;
         }
         let state = self.status().state;
@@ -399,9 +473,7 @@ impl Controller {
         match state {
             State::Paused => self.0.replay.set_paused(false),
             State::WindowClosed => {
-                // That window will not come back, so return to the screen.
-                let screen = self.config().capture.screen;
-                self.set_source(Source::Screen(screen));
+                self.leave_closed_window();
                 self.0.replay.set_paused(false);
             }
             _ => self.0.replay.set_paused(true),
@@ -411,8 +483,8 @@ impl Controller {
     pub fn resume_replay(&self) {
         let mut current = self.current();
         current.user_paused = false;
-        // It starts by itself once plugged in.
-        if current.waits_for_power {
+        // It starts by itself later.
+        if current.hold.is_some() {
             return;
         }
         self.0.replay.set_paused(false);
@@ -424,12 +496,11 @@ impl Controller {
             self.0.replay.stop_recording(time);
             return;
         }
-        if self.refuse_without_power() {
+        if self.refuse() {
             return;
         }
         if self.status().state == State::WindowClosed {
-            let screen = self.config().capture.screen;
-            self.set_source(Source::Screen(screen));
+            self.leave_closed_window();
         }
         let name = clip_name(&self.current().config.output.name_prefix, local_time());
         self.0.replay.start_recording(name);
@@ -608,6 +679,10 @@ impl Controller {
     /// cannot be, as it has no lasting identity.
     pub fn set_source(&self, source: Source) {
         let mut current = self.current();
+        // Then the open applications decide.
+        if current.config.apps.mode == AppMode::Only {
+            return;
+        }
         if let Source::Screen(name) = &source
             && current.config.capture.screen != *name
         {
@@ -628,7 +703,7 @@ impl Controller {
         current.config = config;
         self.configure_replay(&current);
         drop(current);
-        self.follow_power();
+        self.follow();
         Ok(())
     }
 
@@ -759,11 +834,15 @@ fn replay_settings(
     }
 }
 
-fn tray_state(config: &Config, status: &Status, waits_for_power: bool) -> TrayState {
+fn tray_state(config: &Config, status: &Status, hold: Option<&Hold>) -> TrayState {
     let (tooltip, is_active, can_pause) = match &status.state {
         _ if status.recording.is_some() => ("Slipstream: recording", true, true),
         State::Starting | State::Recording => ("Slipstream: replay is on", true, true),
-        State::Paused if waits_for_power => ("Slipstream: paused until you plug in", false, false),
+        State::Paused if hold.is_some() => match hold {
+            Some(Hold::Power) => ("Slipstream: paused until you plug in", false, false),
+            Some(Hold::NoApp) => ("Slipstream: waiting for your app", false, false),
+            _ => ("Slipstream: paused while an app is open", false, false),
+        },
         State::Paused => ("Slipstream: replay is paused", false, false),
         State::Retrying(_) => ("Slipstream: cannot capture, trying again", false, true),
         State::WindowClosed => ("Slipstream: the captured window has closed", false, false),

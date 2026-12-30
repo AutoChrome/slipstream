@@ -12,7 +12,7 @@ use std::any::Any;
 use slipstream_core::Ticks;
 use slipstream_win::{BgraTexture, MonitorId};
 
-pub use app::AppNames;
+pub use app::{AppNames, OpenApp, open_apps};
 pub use wgc::{CaptureOptions, ScreenCapture, find_window, monitor_of};
 pub use windows_list::{WindowInfo, open_windows};
 

@@ -6,16 +6,20 @@ use std::sync::mpsc::{Receiver, channel};
 use eframe::egui::{
     self, Button, Frame, Key, Label, Margin, Panel, RichText, ScrollArea, Slider, TextEdit, Ui,
 };
-use slipstream_core::config::{Codec, Config, MAX_BUFFER_SECS, Resolution};
+use slipstream_core::app_name::{MAX_CHARS, Match, compare};
+use slipstream_core::config::{
+    AppMode, Apps, Codec, Config, MAX_APPS, MAX_BUFFER_SECS, Resolution,
+};
 use slipstream_core::hotkey::Hotkey;
 use slipstream_shell::pick_folder;
 use slipstream_update::Version;
 
 use crate::controller::Controller;
 use crate::format;
+use crate::icons::{self, Icon};
 use crate::theme::bold;
 use crate::updater::UpdateState;
-use crate::widgets::{choice, main_button, row, section};
+use crate::widgets::{choice, main_button, row, section, shorten};
 
 const BUFFER_LENGTHS: [u32; 9] = [30, 60, 120, 300, 600, 900, 1200, 1500, 1800];
 const RECENT_LENGTHS: [u32; 7] = [10, 15, 30, 60, 120, 300, 600];
@@ -36,6 +40,10 @@ pub struct SettingsPage {
     listening: Option<Shortcut>,
     key_error: Option<String>,
     picked_folder: Option<Receiver<Option<PathBuf>>>,
+    /// Being typed.
+    new_app: String,
+    /// As they were when the menu was opened.
+    open_apps: Vec<String>,
 }
 
 impl SettingsPage {
@@ -46,6 +54,8 @@ impl SettingsPage {
             listening: None,
             key_error: None,
             picked_folder: None,
+            new_app: String::new(),
+            open_apps: vec![],
         }
     }
 
@@ -107,6 +117,10 @@ impl SettingsPage {
                     ui.add(drag.suffix(" MB"));
                 }
             });
+        });
+
+        section(ui, "When to record", |ui| {
+            self.when_to_record(ui, controller)
         });
 
         section(ui, "Picture", |ui| {
@@ -226,32 +240,6 @@ impl SettingsPage {
             ui.label(RichText::new(error).color(colour));
         }
 
-        if controller.power().has_battery {
-            section(ui, "Power", |ui| {
-                row(ui, "When to record", |ui| {
-                    choice(
-                        ui,
-                        "When to record",
-                        &mut self.draft.power.only_plugged_in,
-                        &[false, true],
-                        |only| {
-                            if *only {
-                                "Only when plugged in".into()
-                            } else {
-                                "On battery too".into()
-                            }
-                        },
-                    );
-                });
-                if self.draft.power.only_plugged_in {
-                    row(ui, "", |ui| {
-                        let text = "Unplugging pauses the replay and finishes a recording. Plugging in starts the replay afresh, so save what you want to keep first.";
-                        ui.add(Label::new(text).wrap());
-                    });
-                }
-            });
-        }
-
         section(ui, "Updates", |ui| {
             row(ui, "This version", |ui| {
                 ui.label(Version::current().to_string());
@@ -281,6 +269,115 @@ impl SettingsPage {
             });
         });
         ui.add_space(20.0);
+    }
+
+    fn when_to_record(&mut self, ui: &mut Ui, controller: &Controller) {
+        row(ui, "Apps", |ui| {
+            let modes = [AppMode::Always, AppMode::Only, AppMode::Except];
+            choice(ui, "Apps", &mut self.draft.apps.mode, &modes, |m| match m {
+                AppMode::Always => "All the time".into(),
+                AppMode::Only => "Only for chosen apps".into(),
+                AppMode::Except => "Except for chosen apps".into(),
+            });
+        });
+        let is_only = self.draft.apps.mode == AppMode::Only;
+        if self.draft.apps.mode != AppMode::Always {
+            row(ui, "", |ui| {
+                let text = if is_only {
+                    "Starts when you open one of these, and records only its window. Pauses when you close it."
+                } else {
+                    "Pauses while one of these is open, and finishes a recording. Starts afresh when you close it."
+                };
+                ui.add(Label::new(text).wrap());
+            });
+            let name = if is_only {
+                "Record these"
+            } else {
+                "Stop for these"
+            };
+            ui.label(name);
+            ui.vertical(|ui| self.app_list(ui, controller));
+            ui.end_row();
+        }
+        if controller.power().has_battery {
+            row(ui, "On battery", |ui| {
+                choice(
+                    ui,
+                    "On battery",
+                    &mut self.draft.power.only_plugged_in,
+                    &[false, true],
+                    |only| {
+                        if *only {
+                            "Pause until plugged in".into()
+                        } else {
+                            "Record as usual".into()
+                        }
+                    },
+                );
+            });
+            if self.draft.power.only_plugged_in {
+                row(ui, "", |ui| {
+                    let text = "This comes before the choice of apps. Unplugging finishes a recording. Plugging in starts the replay afresh, so save what you want to keep first.";
+                    ui.add(Label::new(text).wrap());
+                });
+            }
+        }
+    }
+
+    fn app_list(&mut self, ui: &mut Ui, controller: &Controller) {
+        let apps = &mut self.draft.apps;
+        let list = match apps.mode {
+            AppMode::Only => &mut apps.only,
+            _ => &mut apps.except,
+        };
+        let mut removed = None;
+        for (n, name) in list.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if icons::button(ui, Icon::Delete, &format!("Remove {name}"), 26.0).clicked() {
+                    removed = Some(n);
+                }
+                ui.label(name);
+            });
+        }
+        if let Some(n) = removed {
+            list.remove(n);
+        }
+        if list.is_empty() {
+            ui.label("No apps yet");
+        }
+        let mut added = None;
+        ui.horizontal(|ui| {
+            let field = TextEdit::singleline(&mut self.new_app).char_limit(MAX_CHARS);
+            let field = ui.add(field.hint_text("Name of an app").desired_width(180.0));
+            let is_entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if ui.button("Add").clicked() || is_entered {
+                added = Some(std::mem::take(&mut self.new_app));
+            }
+            let menu = ui.button("Choose an open app");
+            if menu.clicked() {
+                self.open_apps = controller.open_apps();
+            }
+            egui::Popup::menu(&menu).show(|ui| {
+                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for name in &self.open_apps {
+                        if ui.button(shorten(name, 50)).clicked() {
+                            added = Some(name.clone());
+                        }
+                    }
+                    if self.open_apps.is_empty() {
+                        ui.label("No other app is open");
+                    }
+                });
+            });
+        });
+        ui.label(RichText::new("Close is enough: \"rune lite\" also finds \"RuneLite\".").weak());
+        if let Some(name) = added.map(|n| n.trim().to_owned())
+            && Apps::is_name(&name)
+            && list.len() < MAX_APPS
+            && !list.iter().any(|n| compare(n, &name) == Some(Match::Same))
+        {
+            list.push(name);
+        }
     }
 
     fn shortcut_button(&mut self, ui: &mut Ui, controller: &Controller, shortcut: Shortcut) {

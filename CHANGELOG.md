@@ -8,6 +8,8 @@
 - Libraries of sound effects and memes to drop in, to which you can add your own
 - PNG, JPG, GIF and WebP images in the editor, with see-through parts
 - Filter clips by name, length, date and application
+- Record all the time, only while chosen apps are open, or except while chosen apps
+  are open
 - On devices with a battery, a choice to record only when plugged in
 - A setup program that installs Slipstream or makes a portable copy, in the folder
   you choose, with or without a Start menu entry

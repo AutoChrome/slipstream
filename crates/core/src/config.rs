@@ -5,11 +5,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::app_name;
 use crate::hotkey::Hotkey;
 use crate::output;
 
 pub const MIN_BUFFER_SECS: u32 = 15;
 pub const MAX_BUFFER_SECS: u32 = 30 * 60;
+/// In each list.
+pub const MAX_APPS: usize = 50;
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const MIB: u64 = 1024 * 1024;
 
@@ -26,6 +29,9 @@ pub struct Config {
     /// Only written if changed, as older versions do not know it.
     #[serde(skip_serializing_if = "Power::is_default")]
     pub power: Power,
+    /// As above.
+    #[serde(skip_serializing_if = "Apps::is_default")]
+    pub apps: Apps,
     /// Allows more detail in the log. Off by default for privacy.
     pub debug_logging: bool,
 }
@@ -132,6 +138,40 @@ impl Power {
     }
 }
 
+/// Which applications decide whether to record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Apps {
+    pub mode: AppMode,
+    /// Names, which only have to be close. See [`app_name::compare`].
+    pub only: Vec<String>,
+    pub except: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppMode {
+    #[default]
+    Always,
+    /// While one of `only` is open, and nothing but its window.
+    Only,
+    /// Unless one of `except` is open.
+    Except,
+}
+
+impl Apps {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether it can be in a list.
+    pub fn is_name(name: &str) -> bool {
+        name.chars().count() <= app_name::MAX_CHARS
+            && name.chars().any(char::is_alphanumeric)
+            && !name.chars().any(char::is_control)
+    }
+}
+
 impl Default for Updates {
     fn default() -> Self {
         Self { automatic: true }
@@ -220,6 +260,8 @@ pub enum ConfigError {
     OddResolution,
     #[error("each action needs its own hotkey, but {0} is used twice")]
     DuplicateHotkey(Hotkey),
+    #[error("a list of apps is too long, or has a name that is not valid")]
+    Apps,
     #[error("the filename prefix contains characters that are not allowed")]
     NamePrefix,
     #[error(transparent)]
@@ -290,6 +332,11 @@ impl Config {
         }
         if output::sanitise_stem(&self.output.name_prefix) != self.output.name_prefix {
             return Err(ConfigError::NamePrefix);
+        }
+        for list in [&self.apps.only, &self.apps.except] {
+            if list.len() > MAX_APPS || !list.iter().all(|n| Apps::is_name(n)) {
+                return Err(ConfigError::Apps);
+            }
         }
         let h = &self.hotkeys;
         in_range(
@@ -388,6 +435,8 @@ mod tests {
             height: 900,
         };
         c.output.directory = Some(r"D:\Clips".into());
+        c.apps.mode = AppMode::Only;
+        c.apps.only.push("RuneLite".into());
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
     }
@@ -405,7 +454,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_rejected_and_never_saved() {
-        let edits: [fn(&mut Config); 9] = [
+        let edits: [fn(&mut Config); 11] = [
             |c| c.video.fps = 0,
             |c| c.video.bitrate_kbps = u32::MAX,
             |c| {
@@ -420,6 +469,8 @@ mod tests {
             |c| c.output.name_prefix = r"..\x".into(),
             |c| c.hotkeys.save_recent = c.hotkeys.save_all,
             |c| c.audio.bitrate_kbps = 1,
+            |c| c.apps.only = vec!["a\nb".into()],
+            |c| c.apps.except = vec!["a".into(); MAX_APPS + 1],
         ];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");

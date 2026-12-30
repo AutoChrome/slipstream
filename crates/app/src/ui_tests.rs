@@ -686,13 +686,13 @@ fn recording_can_wait_for_the_charger() {
     // Without a battery there is nothing to choose.
     controller.power_changed(power(false, false));
     click(&mut harness, "Settings");
-    let menu = "When to record";
+    let menu = "On battery";
     assert!(harness.query_by_label(menu).is_none());
     controller.power_changed(power(true, false));
     harness.run_steps(3);
     harness.get_by_role_and_label(Role::ComboBox, menu).click();
     harness.run_steps(4);
-    click(&mut harness, "Only when plugged in");
+    click(&mut harness, "Pause until plugged in");
     settle(&mut harness, 200);
     picture(&mut harness, "power.png");
     click(&mut harness, "Apply changes");
@@ -728,6 +728,101 @@ fn recording_can_wait_for_the_charger() {
     controller.power_changed(power(true, false));
     settle(&mut harness, 500);
     assert_eq!(controller.status().state, State::Paused);
+    drop(harness);
+    controller.stop();
+}
+
+#[test]
+#[ignore = "records a window for a few seconds, and needs a GPU"]
+fn recording_follows_the_chosen_apps() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    // Stands in for a game. Any window will do, as nothing is kept.
+    let mut windows = slipstream_capture::open_apps(&mut Default::default());
+    windows.retain(|a| !a.is_minimised);
+    let mut game = windows.into_iter().max_by_key(|a| a.area).unwrap();
+    (game.name, game.file) = ("Test Game 2".into(), None);
+    let mut bank = game.clone();
+    bank.name = "My Bank".into();
+    controller.pretend_open(vec![]);
+    controller.power_changed(slipstream_shell::PowerSource::default());
+
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 1300.0));
+    let is = |state: State| move |_: &Harness<'_>| controller.status().state == state;
+    let choose = |h: &mut Harness<'_>, entry: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Apps").click();
+        h.run_steps(4);
+        h.get_all_by_label(entry).last().unwrap().click();
+        h.run_steps(4);
+    };
+    let add = |h: &mut Harness<'_>, name: &str| {
+        let field = h.get_all_by_role(Role::TextInput).next().unwrap();
+        field.focus();
+        h.run_steps(2);
+        let field = h.get_all_by_role(Role::TextInput).next().unwrap();
+        field.type_text(name);
+        h.run_steps(2);
+        click(h, "Add");
+    };
+    click(&mut harness, "Settings");
+    choose(&mut harness, "Only for chosen apps");
+    harness.get_by_label("No apps yet");
+    add(&mut harness, "test-game");
+    harness.get_by_label("Remove test-game");
+    settle(&mut harness, 200);
+    picture(&mut harness, "apps-only.png");
+    click(&mut harness, "Apply changes");
+    wait_for(&mut harness, "pause", is(State::Paused));
+    // Nothing can be recorded, also not by hand.
+    controller.toggle_recording_now();
+    controller.toggle_pause();
+    settle(&mut harness, 300);
+    assert_eq!(controller.status().state, State::Paused);
+
+    // Noticed without being told, as it would be in real use.
+    controller.pretend_open(vec![game.clone()]);
+    wait_for(&mut harness, "replay", is(State::Recording));
+    assert_eq!(
+        controller.source(),
+        slipstream_engine::Source::Window(game.window)
+    );
+    let replay = harness.get_by_role_and_label(Role::Button, "Replay");
+    replay.click();
+    harness.run_steps(4);
+    harness.get_by_label("Test Game 2");
+    controller.pretend_open(vec![]);
+    wait_for(&mut harness, "pause", is(State::Paused));
+    harness.get_by_label_contains("None of your chosen apps is open");
+    settle(&mut harness, 300);
+    picture(&mut harness, "apps-waiting.png");
+
+    // Everything but one application, which ends a recording.
+    click(&mut harness, "Settings");
+    choose(&mut harness, "Except for chosen apps");
+    add(&mut harness, "my bank");
+    click(&mut harness, "Apply changes");
+    wait_for(&mut harness, "replay", is(State::Recording));
+    assert!(matches!(
+        controller.source(),
+        slipstream_engine::Source::Screen(_)
+    ));
+    let before = clips::list(&setup.clips()).len();
+    controller.toggle_recording_now();
+    settle(&mut harness, 1_500);
+    controller.pretend_open(vec![game, bank]);
+    wait_for(&mut harness, "pause", is(State::Paused));
+    wait_for(&mut harness, "recording", |_| {
+        clips::list(&setup.clips()).len() == before + 1
+    });
+    choose(&mut harness, "All the time");
+    click(&mut harness, "Apply changes");
+    wait_for(&mut harness, "replay", is(State::Recording));
+    let saved = Config::load(&setup.config).unwrap().apps;
+    assert_eq!(
+        (saved.only, saved.except),
+        (vec!["test-game".into()], vec!["my bank".into()])
+    );
     drop(harness);
     controller.stop();
 }

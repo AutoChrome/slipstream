@@ -288,10 +288,10 @@ impl Window<'_> {
             let (dot, text) = match status.state {
                 State::Starting => (PALE_BLUE, "Replay starting".into()),
                 State::Recording => (WHITE, format!("Replay on, {}", format::clock(held))),
-                State::Paused if self.app.controller.waits_for_power() => {
-                    (YELLOW, "Waiting for the charger".into())
-                }
-                State::Paused => (PALE_BLUE, "Replay paused".into()),
+                State::Paused => match self.app.controller.hold() {
+                    Some(hold) => (YELLOW, hold.status()),
+                    None => (PALE_BLUE, "Replay paused".into()),
+                },
                 State::Retrying(_) | State::WindowClosed => (YELLOW, "Replay off".into()),
             };
             state_line(ui, dot, &text);

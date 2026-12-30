@@ -2,6 +2,7 @@
 //! and safe file output. Nothing here talks to Windows directly.
 #![forbid(unsafe_code)]
 
+pub mod app_name;
 pub mod config;
 pub mod hotkey;
 pub mod output;
