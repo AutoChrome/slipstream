@@ -9,9 +9,13 @@ You can turn that off in Settings.
 
 ## Install
 
-1. Download `slipstream.exe` from the
-   [latest release](https://github.com/AutoChrome/slipstream/releases/latest).
-2. Put it in a folder of its own that you can write to, then start it.
+Download `slipstream-setup.exe` from the
+[latest release](https://github.com/AutoChrome/slipstream/releases/latest) and start
+it. It asks for a folder, and whether you want Slipstream:
+
+- **Installed:** Windows lists it with your other apps, where you can uninstall it.
+  It can add itself to the Start menu. No administrator is needed.
+- **Portable:** the program, its settings and projects stay together in one folder.
 
 Windows may warn that the publisher is unknown, because the program has no paid
 certificate. Later versions are installed from Settings.

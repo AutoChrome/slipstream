@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ed25519_dalek::SigningKey;
-use slipstream_update::{MANIFEST, PROGRAM, PUBLIC_KEY, Release, Version, sign};
+use slipstream_update::{MANIFEST, PROGRAM, PUBLIC_KEY, Release, SETUP, Version, sign};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -96,7 +96,7 @@ fn release(version: Version, is_dry_run: bool) -> Result<()> {
         run("git", &["restore", "Cargo.toml", "Cargo.lock"])?;
     }
     let folder = made?;
-    let (program, manifest) = (folder.join(PROGRAM), folder.join(MANIFEST));
+    let [program, setup, manifest] = [PROGRAM, SETUP, MANIFEST].map(|name| folder.join(name));
     if is_dry_run {
         println!("Dry run. {} was not published.", program.display());
         return Ok(());
@@ -118,6 +118,7 @@ fn release(version: Version, is_dry_run: bool) -> Result<()> {
             "create".as_ref(),
             tag.as_ref(),
             program.as_ref(),
+            setup.as_ref(),
             manifest.as_ref(),
             "--verify-tag".as_ref(),
             "--title".as_ref(),
@@ -176,6 +177,8 @@ fn build(version: Version, notes: &str, key: &[u8; 32]) -> Result<PathBuf> {
     Release::verify(&manifest, &PUBLIC_KEY)?.verify_program(&program)?;
     let folder = target.join(version.to_string());
     fs::create_dir_all(&folder)?;
+    // The same program, which installs itself when it has this name.
+    fs::write(folder.join(SETUP), &program)?;
     fs::write(folder.join(PROGRAM), program)?;
     fs::write(folder.join(MANIFEST), manifest)?;
     Ok(folder)

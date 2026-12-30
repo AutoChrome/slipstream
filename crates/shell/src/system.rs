@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
     IFileOperation, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
     SIGDN_FILESYSPATH,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{HSTRING, PWSTR, Result, w};
 
 /// Bytes of RAM in this computer.
 pub fn total_ram() -> u64 {
@@ -67,7 +67,7 @@ pub fn videos_folder() -> Result<PathBuf> {
 }
 
 /// Copies a string that Windows allocated, then frees it.
-fn take_path(raw: PWSTR) -> Result<PathBuf> {
+pub(crate) fn take_path(raw: PWSTR) -> Result<PathBuf> {
     // SAFETY: callers pass a valid string from a function that hands over
     // ownership, so it is read before being freed exactly once.
     unsafe {
@@ -79,13 +79,9 @@ fn take_path(raw: PWSTR) -> Result<PathBuf> {
 
 /// Lets the user choose a folder. Returns `None` if they cancel. Blocks until
 /// they are done, so call it from a thread of its own.
-pub fn pick_folder() -> Result<Option<PathBuf>> {
-    let mut chosen = in_apartment(|| {
-        ask(
-            w!("Choose where to save clips"),
-            FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM,
-        )
-    })?;
+pub fn pick_folder(title: &str) -> Result<Option<PathBuf>> {
+    let mut chosen =
+        in_apartment(|| ask(&HSTRING::from(title), FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM))?;
     Ok(chosen.pop())
 }
 
@@ -93,7 +89,7 @@ pub fn pick_folder() -> Result<Option<PathBuf>> {
 pub fn pick_media() -> Result<Vec<PathBuf>> {
     in_apartment(|| {
         ask(
-            w!("Add videos or sound"),
+            &HSTRING::from("Add videos or sound"),
             FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM,
         )
     })
@@ -128,7 +124,7 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
 }
 
 /// Runs something that needs COM in the way that dialogs want it.
-fn in_apartment<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn in_apartment<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     // SAFETY: balanced by `CoUninitialize` below, after `work` has released
     // every object. No pointer is passed.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
@@ -138,7 +134,7 @@ fn in_apartment<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     result
 }
 
-fn ask(title: PCWSTR, options: FILEOPENDIALOGOPTIONS) -> Result<Vec<PathBuf>> {
+fn ask(title: &HSTRING, options: FILEOPENDIALOGOPTIONS) -> Result<Vec<PathBuf>> {
     let kinds = [
         COMDLG_FILTERSPEC {
             pszName: w!("Videos and sound"),

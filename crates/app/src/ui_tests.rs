@@ -20,6 +20,8 @@ use slipstream_update::Release;
 
 use crate::clips;
 use crate::controller::{Controller, UiMessage};
+use crate::install::{Kind, install, tests::TestPlaces};
+use crate::setup::{InstallPage, UninstallPage};
 use crate::theme;
 use crate::updater::UpdateState;
 use crate::window::{Closed, Window};
@@ -124,6 +126,77 @@ fn drag(harness: &mut Harness<'_>, from: Pos2, to: Pos2) {
     }
     harness.drop_at(to);
     harness.run_steps(2);
+}
+
+/// Draws a page of the setup program.
+fn setup_harness<'a>(mut show: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a> {
+    let mut is_new = true;
+    let mut harness = Harness::builder()
+        .with_size(vec2(640.0, 500.0))
+        .with_max_steps(8)
+        .build_ui(move |ui| {
+            if std::mem::take(&mut is_new) {
+                theme::install(ui.ctx());
+            } else {
+                show(ui);
+            }
+        });
+    harness.run_steps(3);
+    harness
+}
+
+#[test]
+#[ignore = "needs a GPU for pictures"]
+fn setup_installs_and_uninstalls() {
+    let test = TestPlaces::new("ui");
+    let old = test.dir.path().join("Old");
+    install(&test.places, Kind::Installed, &old, false, b"old").unwrap();
+    let mut page = InstallPage::new(test.places.clone(), b"new".to_vec());
+    let mut harness = setup_harness(|ui| page.show(ui));
+    harness.get_by_label("Add to the Start menu");
+    picture(&mut harness, "setup-installed.png");
+
+    // A portable copy, first in a place that will not do.
+    click(&mut harness, "Portable");
+    assert!(harness.query_by_label("Add to the Start menu").is_none());
+    let type_folder = |harness: &mut Harness<'_>, folder: &Path| {
+        harness.get_by_role(Role::TextInput).focus();
+        harness.run_steps(2);
+        harness.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+        harness.run_steps(2);
+        let text = folder.display().to_string();
+        harness.get_by_role(Role::TextInput).type_text(&text);
+        harness.run_steps(2);
+    };
+    type_folder(&mut harness, &old);
+    click(&mut harness, "Create portable copy");
+    harness.get_by_label("Slipstream is installed in that folder. Choose another one.");
+    picture(&mut harness, "setup-portable.png");
+    let stick = test.dir.path().join("Stick");
+    type_folder(&mut harness, &stick);
+    click(&mut harness, "Create portable copy");
+    harness.get_by_label("Your portable copy is ready");
+    picture(&mut harness, "setup-done.png");
+    assert_eq!(std::fs::read(stick.join("slipstream.exe")).unwrap(), b"new");
+    assert!(stick.join("slipstream-data").is_dir());
+    drop(harness);
+
+    // Install over the old copy, which is suggested.
+    let mut page = InstallPage::new(test.places.clone(), b"new".to_vec());
+    let mut harness = setup_harness(|ui| page.show(ui));
+    click(&mut harness, "Install");
+    harness.get_by_label("Slipstream is installed");
+    drop(harness);
+    assert_eq!(std::fs::read(old.join("slipstream.exe")).unwrap(), b"new");
+    let shortcut = test.places.start_menu.join("Slipstream.lnk");
+    assert!(shortcut.exists());
+
+    let mut page = UninstallPage::new(test.places.clone());
+    let mut harness = setup_harness(|ui| page.show(ui));
+    picture(&mut harness, "uninstall.png");
+    click(&mut harness, "Uninstall");
+    harness.get_by_label("Slipstream is uninstalled. Your clips are still there.");
+    assert!(!old.exists() && !shortcut.exists() && test.places.settings.exists());
 }
 
 fn ffmpeg(args: &str, target: &Path) {

@@ -175,7 +175,10 @@ impl SettingsPage {
             row(ui, "Folder", |ui| {
                 let folder = controller.folder(&self.draft);
                 if ui.button("Choose").clicked() && self.picked_folder.is_none() {
-                    self.picked_folder = Some(ask_for_folder(ui.ctx().clone()));
+                    self.picked_folder = Some(ask_for_folder(
+                        ui.ctx().clone(),
+                        "Choose where to save clips",
+                    ));
                 }
                 ui.add(Label::new(folder.display().to_string()).truncate());
             });
@@ -433,10 +436,10 @@ fn hotkey_from(key: Key, modifiers: egui::Modifiers) -> Result<Hotkey, String> {
 }
 
 /// Asks on a separate thread, so the window keeps working meanwhile.
-fn ask_for_folder(ctx: egui::Context) -> Receiver<Option<PathBuf>> {
+pub fn ask_for_folder(ctx: egui::Context, title: &'static str) -> Receiver<Option<PathBuf>> {
     let (answer, receiver) = channel();
     std::thread::spawn(move || {
-        let _ = answer.send(pick_folder().ok().flatten());
+        let _ = answer.send(pick_folder(title).ok().flatten());
         ctx.request_repaint();
     });
     receiver

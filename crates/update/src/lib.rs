@@ -22,6 +22,7 @@ const RELEASES: &str = "https://github.com/AutoChrome/slipstream/releases";
 /// Names of the files in a release.
 pub const MANIFEST: &str = "update.txt";
 pub const PROGRAM: &str = "slipstream.exe";
+pub const SETUP: &str = "slipstream-setup.exe";
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {

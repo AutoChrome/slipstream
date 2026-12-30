@@ -143,9 +143,22 @@ Windows' reader has habits that `media` corrects, each guarded by a test:
 - Thumbnails and waveforms are only kept in RAM, up to 96 MB.
 - An export carries on when the window is closed.
 
+## Setup
+
+- `slipstream-setup.exe` is the same file as `slipstream.exe`. With "setup" in its
+  name, the program shows the setup window and copies itself.
+- An installed copy is for one user: an entry in Windows' list of apps (under
+  `HKEY_CURRENT_USER`) and, if wanted, a Start menu shortcut. The folder has to be
+  writable, as updates replace the program.
+- A copy with a folder `slipstream-data` beside it is portable, and keeps settings
+  and projects in there instead of `%APPDATA%`.
+- Uninstalling only deletes files that Slipstream made. Clips always stay, and
+  settings and projects do unless the user ticks a box. A program cannot delete
+  itself, so a copy in the temporary folder does the work and stays there.
+
 ## Updates
 
-- A release on GitHub has `slipstream.exe` and `update.txt`: the version, size,
+- A release on GitHub has `slipstream.exe`, `slipstream-setup.exe` and `update.txt`: the version, size,
   SHA-256 and notes, with an Ed25519 signature on the first line.
 - The public key is in the program. The private key is only on the author's PC, in
   `%USERPROFILE%\.slipstream-release`. If it is lost, installed copies cannot be

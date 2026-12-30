@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- A setup program that installs Slipstream or makes a portable copy, in the folder
+  you choose, with or without a Start menu entry
+- Can be uninstalled from Windows' Settings
+
 ## 0.1.0
 
 The first version.

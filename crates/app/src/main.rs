@@ -12,8 +12,10 @@ mod controller;
 mod editor;
 mod format;
 mod icons;
+mod install;
 mod replay;
 mod settings;
+mod setup;
 mod strip;
 mod textures;
 mod theme;
@@ -42,18 +44,21 @@ struct Options {
     config: PathBuf,
     /// Start in the tray, without opening the window.
     hidden: bool,
+    uninstall: bool,
     /// Whether an update that just took place went well.
     updated: Option<bool>,
 }
 
-fn options() -> Result<Options, AnyError> {
+fn options(program: &Path) -> Result<Options, AnyError> {
     let mut config = None;
     let mut hidden = false;
+    let mut uninstall = false;
     let mut updated = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--hidden") => hidden = true,
+            Some("--uninstall") => uninstall = true,
             Some(UPDATED) => updated = Some(true),
             Some(UPDATE_FAILED) => updated = Some(false),
             Some("--config") => config = args.next().map(PathBuf::from),
@@ -62,13 +67,16 @@ fn options() -> Result<Options, AnyError> {
     }
     let config = match config {
         Some(path) => std::path::absolute(path)?,
-        None => PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA is not set")?)
-            .join("Slipstream")
-            .join("config.toml"),
+        None => match install::portable_settings(program) {
+            Some(folder) => folder,
+            None => install::settings_folder()?,
+        }
+        .join("config.toml"),
     };
     Ok(Options {
         config,
         hidden,
+        uninstall,
         updated,
     })
 }
@@ -76,9 +84,15 @@ fn options() -> Result<Options, AnyError> {
 fn main() -> Result<(), AnyError> {
     // Asked first, as the answer changes when the file is renamed.
     let program = std::env::current_exe()?;
-    let options = options()?;
+    let options = options(&program)?;
     // Fails only if already set, for example by a compatibility setting.
     let _ = use_physical_pixels();
+    if options.uninstall {
+        return setup::run_uninstall(&program);
+    }
+    if install::is_setup(&program) {
+        return setup::run(&program);
+    }
     let Some(instance) = Instance::acquire()? else {
         Instance::show_other();
         return Ok(());
@@ -88,6 +102,9 @@ fn main() -> Result<(), AnyError> {
     let controller = Controller::start(options.config.clone(), ui)?;
     if let Some(is_well) = options.updated {
         controller.updated(is_well);
+        if let Ok(places) = install::Places::of_this_user() {
+            install::refresh(&places, &program);
+        }
     }
     let mut open = !options.hidden;
     loop {
