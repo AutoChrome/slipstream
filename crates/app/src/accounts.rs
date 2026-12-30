@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use slipstream_core::output::replace_file;
 use slipstream_publish::discord::{LIMITS_MB, Webhook};
-use slipstream_publish::youtube::Account;
+use slipstream_publish::google::{Account, Service};
 use slipstream_shell::{decrypt, encrypt};
 
 pub const MOST_CHANNELS: usize = 50;
@@ -66,6 +66,7 @@ pub struct Accounts {
     /// For channels stored by 0.2.0, which had one limit for all.
     discord_limit_mb: u32,
     pub youtube: Option<Account>,
+    pub drive: Option<Account>,
 }
 
 impl Default for Accounts {
@@ -74,11 +75,26 @@ impl Default for Accounts {
             channels: vec![],
             discord_limit_mb: LIMITS_MB[0],
             youtube: None,
+            drive: None,
         }
     }
 }
 
 impl Accounts {
+    pub fn google(&self, service: Service) -> Option<&Account> {
+        match service {
+            Service::YouTube => self.youtube.as_ref(),
+            Service::Drive => self.drive.as_ref(),
+        }
+    }
+
+    pub fn set_google(&mut self, service: Service, account: Option<Account>) {
+        match service {
+            Service::YouTube => self.youtube = account,
+            Service::Drive => self.drive = account,
+        }
+    }
+
     /// Empty if there is no file, or if it belongs to another user or PC.
     pub fn load(path: &Path) -> Self {
         let read = || {

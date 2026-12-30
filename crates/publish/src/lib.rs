@@ -1,12 +1,14 @@
 //! Sends videos to other sites, and only when the user asks for it.
 //!
 //! Discord takes files through a webhook, which is an address that posts to one
-//! channel. YouTube takes them from an app that the user has registered with
-//! Google. TikTok only accepts apps it has approved, so for that site, and for
-//! YouTube without an app, there is just the address of the upload page.
+//! channel. YouTube and Google Drive take them from an app that the user has
+//! registered with Google. TikTok only accepts apps it has approved, so for that
+//! site, and for Google without an app, there is just the address of a page.
 #![forbid(unsafe_code)]
 
 pub mod discord;
+pub mod drive;
+pub mod google;
 mod sign_in;
 pub mod youtube;
 
@@ -15,6 +17,7 @@ use std::ops::ControlFlow;
 use slipstream_net::{NetError, Request, send};
 
 pub const YOUTUBE_UPLOAD_PAGE: &str = "https://www.youtube.com/upload";
+pub const DRIVE_PAGE: &str = "https://drive.google.com/drive/my-drive";
 pub const TIKTOK_UPLOAD_PAGE: &str = "https://www.tiktok.com/upload";
 
 #[derive(Debug, thiserror::Error)]
@@ -28,8 +31,8 @@ pub enum PublishError {
     #[error("{0}")]
     Refused(String),
     /// Access was withdrawn or has run out.
-    #[error("YouTube wants you to connect your account again")]
-    SignInAgain,
+    #[error("{} wants you to connect your account again", .0.name())]
+    SignInAgain(google::Service),
 }
 
 impl From<NetError> for PublishError {

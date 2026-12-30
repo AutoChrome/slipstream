@@ -666,6 +666,18 @@ fn library_items_are_dropped_in_and_shared() {
     click(&mut harness, "Connect YouTube");
     harness.get_by_label_contains("A client ID ends with");
 
+    // Leaving the page has left the form too.
+    click(&mut harness, "Google Drive");
+    settle(&mut harness, 200);
+    harness.get_by_label("Open Google Drive");
+    picture(&mut harness, "share-drive-first.png");
+    controller
+        .change_accounts(|a| a.drive = Some(google_account("Drive")))
+        .unwrap();
+    settle(&mut harness, 200);
+    harness.get_by_label("Upload to Google Drive");
+    picture(&mut harness, "share-drive.png");
+
     // Opens no page and no folder in tests, but does make the file.
     click(&mut harness, "TikTok");
     settle(&mut harness, 200);
@@ -681,6 +693,17 @@ fn library_items_are_dropped_in_and_shared() {
     assert!(controller.share_progress().is_none());
     drop(harness);
     controller.stop();
+}
+
+/// Not a real one, so Google would refuse it.
+fn google_account(service: &str) -> slipstream_publish::google::Account {
+    let account = serde_json::json!({
+        "client_id": "123-abc.apps.googleusercontent.com",
+        "client_secret": "secret",
+        "refresh_token": "none",
+        "service": service,
+    });
+    serde_json::from_value(account).unwrap()
 }
 
 /// Nothing is sent anywhere, as only a clip would be.
@@ -736,12 +759,34 @@ fn socials_are_set_up_without_a_clip() {
     assert!(harness.query_by_label("Edit #clips on Raid team").is_none());
     assert_eq!(controller.accounts().channels.len(), 2);
 
-    click(&mut harness, "Set up direct upload");
+    click(&mut harness, "Set up direct upload, YouTube");
     click(&mut harness, "Connect YouTube");
     harness.get_by_label_contains("A client ID ends with");
     picture(&mut harness, "socials-youtube.png");
     click(&mut harness, "Cancel");
     assert!(harness.query_by_label("Connect YouTube").is_none());
+
+    // The app that was registered for one Google service does for the other.
+    click(&mut harness, "Set up direct upload, Google Drive");
+    harness.get_by_label_contains("turn on the Google Drive API");
+    picture(&mut harness, "socials-drive.png");
+    click(&mut harness, "Cancel");
+    controller
+        .change_accounts(|a| a.youtube = Some(google_account("YouTube")))
+        .unwrap();
+    harness.run_steps(4);
+    click(&mut harness, "Set up direct upload, Google Drive");
+    harness.get_by_label_contains("already, and that will do here too");
+    picture(&mut harness, "socials-drive-again.png");
+    click(&mut harness, "Cancel");
+    controller
+        .change_accounts(|a| a.drive = Some(google_account("Drive")))
+        .unwrap();
+    harness.run_steps(4);
+    picture(&mut harness, "socials-connected.png");
+    click(&mut harness, "Disconnect account, Google Drive");
+    assert!(controller.accounts().drive.is_none());
+    assert!(controller.accounts().youtube.is_some());
     drop(harness);
     controller.stop();
 }

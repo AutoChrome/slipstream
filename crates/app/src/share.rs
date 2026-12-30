@@ -1,4 +1,4 @@
-//! The window that sends a clip to Discord, YouTube or TikTok.
+//! The window that sends a clip to Discord, YouTube, Google Drive or TikTok.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,8 @@ use eframe::egui::{
 };
 use slipstream_editor::{Plan, plan};
 use slipstream_publish::discord::MOST_CHARS;
+use slipstream_publish::drive;
+use slipstream_publish::google::Service;
 use slipstream_publish::youtube::{Audience, Details, MOST_DESCRIPTION, MOST_TITLE};
 use slipstream_shell::show_in_folder;
 
@@ -16,8 +18,8 @@ use crate::controller::Controller;
 use crate::format;
 use crate::sharing::{Delivery, Outcome, Progress, Site, Target, Task, page};
 use crate::socials::{
-    ChannelDone, ChannelForm, YouTubeDone, YouTubeForm, by_server, disconnect_button, edit_button,
-    explain, forget_youtube,
+    ChannelDone, ChannelForm, GoogleDone, GoogleForm, by_server, disconnect_button, edit_button,
+    explain, forget_google,
 };
 use crate::theme::bold;
 use crate::widgets::{choice, main_button, modal, row};
@@ -27,6 +29,7 @@ use crate::window::App;
 enum Place {
     Discord,
     YouTube,
+    Drive,
     TikTok,
 }
 
@@ -41,8 +44,10 @@ pub struct ShareDialog {
     /// While adding or changing a Discord channel.
     form: Option<ChannelForm>,
     details: Details,
-    /// While setting up YouTube.
-    connecting: Option<YouTubeForm>,
+    drive: drive::Details,
+    keeps_tracks: bool,
+    /// While setting up a Google account.
+    connecting: Option<GoogleForm>,
     /// What Discord needs, for every limit in MiB.
     plans: HashMap<u32, Result<Plan, String>>,
     problem: Option<String>,
@@ -58,6 +63,11 @@ impl ShareDialog {
                 audience: Audience::Private,
                 for_children: false,
             },
+            drive: drive::Details {
+                name: name.chars().take(drive::MOST_NAME).collect(),
+                is_shared: false,
+            },
+            keeps_tracks: false,
             file,
             place: Place::Discord,
             message: String::new(),
@@ -100,11 +110,13 @@ impl ShareDialog {
             for (place, name) in [
                 (Place::Discord, "Discord"),
                 (Place::YouTube, "YouTube"),
+                (Place::Drive, "Google Drive"),
                 (Place::TikTok, "TikTok"),
             ] {
                 let text = RichText::new(name).font(bold(16.0));
                 if ui.selectable_value(&mut self.place, place, text).clicked() {
                     self.problem = None;
+                    self.connecting = None;
                 }
             }
         });
@@ -116,6 +128,7 @@ impl ShareDialog {
             }
             Place::Discord => self.discord(ui, app, &accounts.channels),
             Place::YouTube => self.youtube(ui, app.controller, &accounts),
+            Place::Drive => self.drive(ui, app.controller, &accounts),
             Place::TikTok => {
                 explain(
                     ui,
@@ -136,7 +149,10 @@ impl ShareDialog {
 
     fn hand_over(&mut self, ui: &mut Ui, controller: &Controller, site: Site) -> bool {
         ui.horizontal(|ui| {
-            let text = format!("Open {}'s upload page", site.name());
+            let text = match site {
+                Site::Drive => "Open Google Drive".into(),
+                _ => format!("Open {}'s upload page", site.name()),
+            };
             if main_button(ui, &text).clicked() {
                 self.start(controller, Task::Page(site));
             }
@@ -333,7 +349,7 @@ impl ShareDialog {
                 "Slipstream can also upload by itself. That takes a one-time setup with Google.",
             );
             if ui.button("Set up direct upload").clicked() {
-                self.connecting = Some(YouTubeForm::default());
+                self.connecting = Some(GoogleForm::new(Service::YouTube, accounts));
             }
             return stays;
         };
@@ -373,8 +389,73 @@ impl ShareDialog {
                 self.start(controller, task);
             }
             let stays = !ui.button("Cancel").clicked();
-            if disconnect_button(ui) {
-                self.problem = forget_youtube(controller, account).err();
+            if disconnect_button(ui, Service::YouTube) {
+                self.problem = forget_google(controller, Service::YouTube).err();
+            }
+            stays
+        })
+        .inner
+    }
+
+    fn drive(&mut self, ui: &mut Ui, controller: &Controller, accounts: &Accounts) -> bool {
+        let Some(account) = &accounts.drive else {
+            if self.connecting.is_some() {
+                return self.connect(ui, controller);
+            }
+            explain(
+                ui,
+                "The quick way: Slipstream gets the clip ready, opens your Drive and shows you the file. Drag it onto the page.",
+            );
+            let stays = self.hand_over(ui, controller, Site::Drive);
+            ui.add_space(8.0);
+            ui.separator();
+            explain(
+                ui,
+                "Slipstream can also upload by itself and give you a link. That takes a one-time setup with Google.",
+            );
+            if ui.button("Set up direct upload").clicked() {
+                self.connecting = Some(GoogleForm::new(Service::Drive, accounts));
+            }
+            return stays;
+        };
+        Grid::new("drive")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                row(ui, "Name", |ui| {
+                    let edit = TextEdit::singleline(&mut self.drive.name);
+                    ui.add(edit.char_limit(drive::MOST_NAME).desired_width(340.0));
+                });
+                row(ui, "Who can open it", |ui| {
+                    let shared = &mut self.drive.is_shared;
+                    choice(ui, "Who can open it", shared, &[false, true], |s| match s {
+                        false => "Only me".into(),
+                        true => "Anyone with the link".into(),
+                    });
+                });
+                row(ui, "", |ui| {
+                    ui.checkbox(&mut self.keeps_tracks, "Keep sound tracks separate")
+                        .on_hover_text(
+                            "For editing it later. Drive itself plays only the first track, so \
+                             the microphone may be missing there.",
+                        );
+                });
+            });
+        ui.horizontal(|ui| {
+            let has_name = !self.drive.name.trim().is_empty();
+            let uploads =
+                ui.add_enabled_ui(has_name, |ui| main_button(ui, "Upload to Google Drive"));
+            if uploads.inner.clicked() {
+                let task = Task::Drive {
+                    account: account.clone(),
+                    details: self.drive.clone(),
+                    keeps_tracks: self.keeps_tracks,
+                };
+                self.start(controller, task);
+            }
+            let stays = !ui.button("Cancel").clicked();
+            if disconnect_button(ui, Service::Drive) {
+                self.problem = forget_google(controller, Service::Drive).err();
             }
             stays
         })
@@ -383,8 +464,8 @@ impl ShareDialog {
 
     fn connect(&mut self, ui: &mut Ui, controller: &Controller) -> bool {
         match self.connecting.as_mut().and_then(|f| f.show(ui, "Back")) {
-            Some(YouTubeDone::Connect(task)) => self.start(controller, task),
-            Some(YouTubeDone::Left) => self.connecting = None,
+            Some(GoogleDone::Connect(task)) => self.start(controller, task),
+            Some(GoogleDone::Left) => self.connecting = None,
             None => {}
         }
         true
@@ -408,9 +489,9 @@ impl ShareDialog {
                 })
                 .inner
             }
-            Some(Ok(Outcome::Connected(_))) => {
+            Some(Ok(Outcome::Connected(service, _))) => {
                 self.connecting = None;
-                ui.heading("YouTube is connected");
+                ui.heading(format!("{} is connected", service.name()));
                 if main_button(ui, "Go on").clicked() {
                     controller.dismiss_share();
                 }
@@ -418,9 +499,13 @@ impl ShareDialog {
             }
             Some(Ok(Outcome::Handed(site, file))) => {
                 ui.heading(format!("Over to {}", site.name()));
+                let place = match site {
+                    Site::Drive => "Your Drive",
+                    _ => "The upload page",
+                };
                 explain(
                     ui,
-                    "The upload page is open in your browser. Drag this file onto it:",
+                    &format!("{place} is open in your browser. Drag this file onto it:"),
                 );
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 ui.add(Label::new(name).truncate());
@@ -459,9 +544,12 @@ impl ShareDialog {
                 ui.colored_label(ui.visuals().error_fg_color, text);
                 ui.horizontal(|ui| {
                     if main_button(ui, "Back").clicked() {
-                        if progress.needs_sign_in {
-                            self.problem = controller.change_accounts(|a| a.youtube = None).err();
-                            self.connecting = Some(YouTubeForm::default());
+                        if let Some(service) = progress.needs_sign_in {
+                            // The app itself is still registered.
+                            let form = GoogleForm::again(service, &controller.accounts());
+                            self.connecting = Some(form);
+                            let forget = |a: &mut Accounts| a.set_google(service, None);
+                            self.problem = controller.change_accounts(forget).err();
                         }
                         controller.dismiss_share();
                     }

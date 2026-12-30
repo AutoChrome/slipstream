@@ -39,7 +39,7 @@ one.
 | `shell` | Tray icon, hotkeys, notifications, single instance, file pickers, Recycle Bin, power, encryption | Yes |
 | `library` | Sound effects and memes, built in and the user's own | Forbidden |
 | `net` | Downloads and uploads through WinHTTP | Yes |
-| `publish` | Discord and YouTube | Forbidden |
+| `publish` | Discord, YouTube and Google Drive | Forbidden |
 | `update` | Finding, checking and installing new versions | Yes |
 | `app` | The program itself: window, settings and editor page | Forbidden |
 | `tools/encoder-probe` | Tests a PC's encoders | Forbidden |
@@ -204,6 +204,13 @@ signs, tags, pushes and publishes. With `--dry-run` it publishes nothing.
   127.0.0.1, asking only for `youtube.upload`. Uploads are resumable, in pieces of
   16 MB. The user registers the app with Google, because an ID shared by everybody
   would need Google's approval and share one daily quota.
+- Google Drive: the same sign-in and pieces, asking only for `drive.file`, which covers
+  just the files that Slipstream made. Clips are private, also where a company shows new
+  files to its staff, unless the user chooses otherwise. If sharing fails after the
+  upload, the clip counts as uploaded, and the reason is shown.
+- Ending access at Google ends it for the whole Google project. So if YouTube and Drive
+  use one project, disconnecting the first only forgets it here, and Google is told when
+  the second is disconnected.
 - TikTok needs an approved app and a secret that an open program cannot keep, so its
   upload page is opened instead. The copy for it is in the folder `To upload`.
 - `accounts`, beside the settings, is encrypted by Windows (DPAPI) for this user.

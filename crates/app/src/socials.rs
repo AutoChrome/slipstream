@@ -1,4 +1,4 @@
-//! The page where Discord channels and the YouTube account are set up. The
+//! The page where Discord channels and Google accounts are set up. The
 //! forms are also used by the window that shares a clip.
 
 use std::path::PathBuf;
@@ -7,22 +7,21 @@ use eframe::egui::{
     Align, Frame, Grid, Label, Layout, Margin, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
 use slipstream_publish::discord::{LIMITS_MB, Webhook};
-use slipstream_publish::youtube::{Account, disconnect, is_client_id};
+use slipstream_publish::google::{Service, disconnect, is_client_id};
 
-use crate::accounts::{Channel, MOST_CHANNELS};
+use crate::accounts::{Accounts, Channel, MOST_CHANNELS};
 use crate::controller::Controller;
 use crate::sharing::{Task, page};
 use crate::theme::bold;
 use crate::widgets::{choice, main_button, modal, row};
 use crate::window::{App, Go};
 
-const GOOGLE_CONSOLE: &str = "https://console.cloud.google.com/apis/library/youtube.googleapis.com";
 const WIDTH: f32 = 640.0;
 
 #[derive(Default)]
 pub struct SocialsPage {
     channel: Option<ChannelForm>,
-    youtube: Option<YouTubeForm>,
+    google: Option<GoogleForm>,
     problem: Option<String>,
 }
 
@@ -40,7 +39,9 @@ impl SocialsPage {
             }
             let accounts = app.controller.accounts();
             self.discord(ui, &accounts.channels);
-            self.youtube(ui, app.controller, accounts.youtube.as_ref());
+            for service in [Service::YouTube, Service::Drive] {
+                self.google(ui, app.controller, service, &accounts);
+            }
             heading(ui, "TikTok");
             explain(
                 ui,
@@ -87,25 +88,48 @@ impl SocialsPage {
         ui.add_space(12.0);
     }
 
-    fn youtube(&mut self, ui: &mut Ui, controller: &Controller, account: Option<&Account>) {
-        heading(ui, "YouTube");
-        if let Some(account) = account {
-            // It has done its job.
-            self.youtube = None;
+    fn google(
+        &mut self,
+        ui: &mut Ui,
+        controller: &Controller,
+        service: Service,
+        accounts: &Accounts,
+    ) {
+        let name = service.name();
+        heading(ui, name);
+        if accounts.google(service).is_some() {
+            if self.google.as_ref().is_some_and(|f| f.service == service) {
+                // It has done its job.
+                self.google = None;
+            }
             explain(
                 ui,
-                "Your account is connected, so Slipstream uploads your clips by itself.",
+                match service {
+                    Service::YouTube => {
+                        "Your account is connected, so Slipstream uploads your clips by itself."
+                    }
+                    Service::Drive => {
+                        "Your account is connected. Clips go into a folder called Slipstream, and only you can open them unless you choose otherwise."
+                    }
+                },
             );
-            if disconnect_button(ui) {
-                self.problem = forget_youtube(controller, account).err();
+            if disconnect_button(ui, service) {
+                self.problem = forget_google(controller, service).err();
             }
         } else {
             explain(
                 ui,
-                "Works without any setup: YouTube's upload page opens in your browser and you drag the clip onto it. Slipstream can also upload by itself, which takes a one-time setup with Google.",
+                match service {
+                    Service::YouTube => {
+                        "Works without any setup: YouTube's upload page opens in your browser and you drag the clip onto it. Slipstream can also upload by itself, which takes a one-time setup with Google."
+                    }
+                    Service::Drive => {
+                        "Works without any setup: your Drive opens in your browser and you drag the clip onto it. Slipstream can also upload by itself and give you a link, which takes a one-time setup with Google."
+                    }
+                },
             );
-            if ui.button("Set up direct upload").clicked() {
-                self.youtube = Some(YouTubeForm::default());
+            if named_button(ui, "Set up direct upload", name) {
+                self.google = Some(GoogleForm::new(service, accounts));
             }
         }
         ui.add_space(12.0);
@@ -125,15 +149,15 @@ impl SocialsPage {
                 self.channel = None;
             }
         }
-        if let Some(form) = &mut self.youtube {
+        if let Some(form) = &mut self.google {
             let mut done = None;
-            let shown = modal(ui, "youtube-setup").show(ui.ctx(), |ui| {
+            let shown = modal(ui, "google-setup").show(ui.ctx(), |ui| {
                 ui.set_width(500.0);
-                ui.heading("Set up direct upload");
+                ui.heading(format!("Set up {}", form.service.name()));
                 done = form.show(ui, "Cancel");
             });
             match done {
-                Some(YouTubeDone::Connect(task)) => {
+                Some(GoogleDone::Connect(task)) => {
                     // No clip is needed for this.
                     match controller.start_share(PathBuf::new(), task) {
                         // The share window shows how it goes.
@@ -141,8 +165,8 @@ impl SocialsPage {
                         Err(problem) => form.problem = Some(problem),
                     }
                 }
-                Some(YouTubeDone::Left) => self.youtube = None,
-                None if shown.should_close() && app.go.is_none() => self.youtube = None,
+                Some(GoogleDone::Left) => self.google = None,
+                None if shown.should_close() && app.go.is_none() => self.google = None,
                 None => {}
             }
         }
@@ -320,34 +344,75 @@ impl ChannelForm {
     }
 }
 
-#[derive(Default)]
-pub struct YouTubeForm {
+pub struct GoogleForm {
+    pub service: Service,
     client_id: String,
     client_secret: String,
+    /// Whether those came from the other service.
+    is_known: bool,
     pub problem: Option<String>,
 }
 
-pub enum YouTubeDone {
+pub enum GoogleDone {
     Left,
     Connect(Task),
 }
 
-impl YouTubeForm {
+impl GoogleForm {
+    /// For an account that has to be connected again.
+    pub fn again(service: Service, accounts: &Accounts) -> Self {
+        let (id, secret) = accounts.google(service).map_or(("", ""), |a| a.app());
+        Self {
+            client_id: id.into(),
+            client_secret: secret.into(),
+            ..Self::new(service, accounts)
+        }
+    }
+
+    /// One registered app will do for both services.
+    pub fn new(service: Service, accounts: &Accounts) -> Self {
+        let other = accounts.google(other(service));
+        let (id, secret) = other.map_or(("", ""), |a| a.app());
+        Self {
+            service,
+            client_id: id.into(),
+            client_secret: secret.into(),
+            is_known: other.is_some(),
+            problem: None,
+        }
+    }
+
     /// `leave` is on the button that changes nothing.
-    pub fn show(&mut self, ui: &mut Ui, leave: &str) -> Option<YouTubeDone> {
-        explain(
-            ui,
-            "Google wants every program that uploads to be registered. You do that once, for yourself, in the Google Cloud console:",
-        );
-        for step in [
-            "1. Create a project and turn on the YouTube Data API v3.",
-            "2. Set up the consent screen for external users, and add your own Google account as a test user.",
-            "3. Under Credentials, create an OAuth client ID of the type Desktop app, and copy its ID and secret to here.",
-        ] {
-            ui.add(Label::new(step).wrap());
+    pub fn show(&mut self, ui: &mut Ui, leave: &str) -> Option<GoogleDone> {
+        let (api, address) = match self.service {
+            Service::YouTube => ("YouTube Data API v3", "youtube.googleapis.com"),
+            Service::Drive => ("Google Drive API", "drive.googleapis.com"),
+        };
+        if self.is_known {
+            let known = other(self.service).name();
+            explain(
+                ui,
+                &format!(
+                    "You have registered Slipstream with Google for {known} already, and that will do here too. Open the same project in the Google Cloud console, turn on the {api}, and connect."
+                ),
+            );
+        } else {
+            explain(
+                ui,
+                "Google wants every program that uploads to be registered. You do that once, for yourself, in the Google Cloud console:",
+            );
+            for step in [
+                &format!("1. Create a project and turn on the {api}."),
+                "2. Set up the consent screen for external users, and add your own Google account as a test user.",
+                "3. Under Credentials, create an OAuth client ID of the type Desktop app, and copy its ID and secret to here.",
+            ] {
+                ui.add(Label::new(step).wrap());
+            }
         }
         if ui.button("Open the Google Cloud console").clicked() {
-            let _ = page(GOOGLE_CONSOLE);
+            let _ = page(&format!(
+                "https://console.cloud.google.com/apis/library/{address}"
+            ));
         }
         Grid::new("client")
             .num_columns(2)
@@ -364,15 +429,23 @@ impl YouTubeForm {
             });
         explain(
             ui,
-            "Slipstream can then upload videos, but not see or change anything else. While your project is a test, Google asks you to connect again every 7 days, and YouTube may keep the videos private until it has checked the project.",
+            match self.service {
+                Service::YouTube => {
+                    "Slipstream can then upload videos, but not see or change anything else. While your project is a test, Google asks you to connect again every 7 days, and YouTube may keep the videos private until it has checked the project."
+                }
+                Service::Drive => {
+                    "Slipstream can then add clips to your Drive, but not see or change any other files. While your project is a test, Google asks you to connect again every 7 days."
+                }
+            },
         );
         let mut done = None;
         ui.horizontal(|ui| {
-            if main_button(ui, "Connect YouTube").clicked() {
+            if main_button(ui, &format!("Connect {}", self.service.name())).clicked() {
                 let client_id = self.client_id.trim().to_owned();
                 if is_client_id(&client_id) {
                     self.problem = None;
-                    done = Some(YouTubeDone::Connect(Task::Connect {
+                    done = Some(GoogleDone::Connect(Task::Connect {
+                        service: self.service,
                         client_id,
                         client_secret: self.client_secret.trim().into(),
                     }));
@@ -382,7 +455,7 @@ impl YouTubeForm {
                 }
             }
             if ui.button(leave).clicked() {
-                done = Some(YouTubeDone::Left);
+                done = Some(GoogleDone::Left);
             }
         });
         if let Some(problem) = &self.problem {
@@ -413,17 +486,38 @@ pub fn edit_button(ui: &mut Ui, channel: &Channel) -> bool {
 }
 
 /// Returns whether it was pressed.
-pub fn disconnect_button(ui: &mut Ui) -> bool {
-    ui.button("Disconnect account")
-        .on_hover_text("Forgets the account, and tells Google to end the access")
-        .clicked()
+pub fn disconnect_button(ui: &mut Ui, service: Service) -> bool {
+    named_button(ui, "Disconnect account", service.name())
 }
 
-pub fn forget_youtube(controller: &Controller, account: &Account) -> Result<(), String> {
-    let result = controller.change_accounts(|a| a.youtube = None);
-    let account = account.clone();
-    std::thread::spawn(move || disconnect(&account));
-    result
+/// A button that is there for several sites, so screen readers get the site's
+/// name too. Returns whether it was pressed.
+fn named_button(ui: &mut Ui, text: &str, site: &str) -> bool {
+    let button = ui.button(text);
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{text}, {site}")));
+    button.clicked()
+}
+
+fn other(service: Service) -> Service {
+    match service {
+        Service::YouTube => Service::Drive,
+        Service::Drive => Service::YouTube,
+    }
+}
+
+/// Forgets the account, and tells Google to end the access.
+pub fn forget_google(controller: &Controller, service: Service) -> Result<(), String> {
+    let accounts = controller.accounts();
+    controller.change_accounts(|a| a.set_google(service, None))?;
+    let Some(account) = accounts.google(service).cloned() else {
+        return Ok(());
+    };
+    let other = accounts.google(other(service));
+    // Google would end the access of both.
+    if !other.is_some_and(|o| o.shares_project(&account)) && !cfg!(test) {
+        std::thread::spawn(move || disconnect(&account));
+    }
+    Ok(())
 }
 
 /// Servers in the order in which they were added, with their channels.

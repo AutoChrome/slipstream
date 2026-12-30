@@ -11,8 +11,11 @@ use std::time::Duration;
 
 use slipstream_editor::{Export, Plan, plan, probe};
 use slipstream_publish::discord::{self, Webhook};
-use slipstream_publish::youtube::{self, Account, Details};
-use slipstream_publish::{PublishError, TIKTOK_UPLOAD_PAGE, YOUTUBE_UPLOAD_PAGE};
+use slipstream_publish::google::{self, Account, Service};
+use slipstream_publish::youtube::{self, Details};
+use slipstream_publish::{
+    DRIVE_PAGE, PublishError, TIKTOK_UPLOAD_PAGE, YOUTUBE_UPLOAD_PAGE, drive,
+};
 use slipstream_shell::{open_web_page, show_in_folder};
 use slipstream_win::MediaRuntime;
 
@@ -44,10 +47,17 @@ pub enum Task {
         account: Account,
         details: Details,
     },
+    Drive {
+        account: Account,
+        details: drive::Details,
+        /// Every sound track, although Drive plays only the first.
+        keeps_tracks: bool,
+    },
     /// Opens a site's own upload page, and shows the file to drop there.
     Page(Site),
-    /// Connects a YouTube account.
+    /// Connects a Google account.
     Connect {
+        service: Service,
         client_id: String,
         client_secret: String,
     },
@@ -56,6 +66,7 @@ pub enum Task {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Site {
     YouTube,
+    Drive,
     TikTok,
 }
 
@@ -63,6 +74,7 @@ impl Site {
     pub fn name(self) -> &'static str {
         match self {
             Self::YouTube => "YouTube",
+            Self::Drive => "Google Drive",
             Self::TikTok => "TikTok",
         }
     }
@@ -70,6 +82,7 @@ impl Site {
     fn page(self) -> &'static str {
         match self {
             Self::YouTube => YOUTUBE_UPLOAD_PAGE,
+            Self::Drive => DRIVE_PAGE,
             Self::TikTok => TIKTOK_UPLOAD_PAGE,
         }
     }
@@ -82,7 +95,7 @@ pub enum Outcome {
     /// At least one channel has it.
     Posted(Vec<Delivery>),
     Handed(Site, PathBuf),
-    Connected(Account),
+    Connected(Service, Account),
 }
 
 #[derive(Clone, Default)]
@@ -92,8 +105,8 @@ pub struct Progress {
     pub done: Option<f32>,
     pub result: Option<Result<Outcome, String>>,
     pub is_cancelled: bool,
-    /// The account has to be connected again.
-    pub needs_sign_in: bool,
+    /// The account that has to be connected again.
+    pub needs_sign_in: Option<Service>,
 }
 
 /// Runs until done or dropped, which cancels it.
@@ -134,7 +147,10 @@ impl Sharing {
                 let _ = std::fs::remove_dir_all(&work.folders.temporary);
                 let mut progress = lock(&work.progress);
                 progress.is_cancelled = matches!(result, Err(Problem(PublishError::Cancelled)));
-                progress.needs_sign_in = matches!(result, Err(Problem(PublishError::SignInAgain)));
+                progress.needs_sign_in = match result {
+                    Err(Problem(PublishError::SignInAgain(service))) => Some(service),
+                    _ => None,
+                };
                 progress.result = Some(result.map_err(|e| e.0.to_string()));
                 drop(progress);
                 (work.changed)();
@@ -207,13 +223,15 @@ impl Work {
     fn run(&self, file: &Path, task: Task) -> Result<Outcome, Problem> {
         match task {
             Task::Connect {
+                service,
                 client_id,
                 client_secret,
             } => {
                 let _ = self.report("Waiting for you to allow it in your browser", None);
                 let is_cancelled = || self.cancel.load(Relaxed);
-                let account = youtube::connect(&client_id, &client_secret, page, &is_cancelled)?;
-                Ok(Outcome::Connected(account))
+                let account =
+                    google::connect(service, &client_id, &client_secret, page, &is_cancelled)?;
+                Ok(Outcome::Connected(service, account))
             }
             Task::Discord { targets, message } => {
                 let prepare = |limit_mb: u32| {
@@ -235,6 +253,30 @@ impl Work {
                     "Uploaded to YouTube. It may take a few minutes until it can be watched."
                 };
                 Ok(Outcome::Published(text.into(), Some(video.link)))
+            }
+            Task::Drive {
+                account,
+                details,
+                keeps_tracks,
+            } => {
+                let ready = match keeps_tracks {
+                    true => file.to_owned(),
+                    false => self.prepare(file, None, false, &self.folders.temporary)?,
+                };
+                let uploaded = drive::upload(&account, &details, &ready, |done| {
+                    self.report("Uploading to Google Drive", Some(done))
+                })?;
+                let text = match uploaded.not_shared {
+                    Some(reason) => format!(
+                        "Uploaded to Google Drive, but only you can open it: {}.",
+                        reason.trim_end_matches('.')
+                    ),
+                    None if details.is_shared => {
+                        "Uploaded to Google Drive. Anyone with the link can watch it.".into()
+                    }
+                    None => "Uploaded to Google Drive. Only you can open it.".into(),
+                };
+                Ok(Outcome::Published(text, Some(uploaded.link)))
             }
             Task::Page(site) => {
                 let ready = self.prepare(file, None, true, &self.folders.lasting)?;

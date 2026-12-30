@@ -637,8 +637,9 @@ impl Controller {
     fn share_changed(&self) {
         let progress = self.share_progress();
         match progress.and_then(|p| p.result.filter(|_| !p.is_cancelled)) {
-            Some(Ok(Outcome::Connected(account))) => {
-                if let Err(e) = self.change_accounts(|a| a.youtube = Some(account)) {
+            Some(Ok(Outcome::Connected(service, account))) => {
+                let store = |a: &mut Accounts| a.set_google(service, Some(account));
+                if let Err(e) = self.change_accounts(store) {
                     self.current().notice = Some(Notice::Problem(e));
                 }
             }

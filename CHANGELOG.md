@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Share clips and exports to Google Drive: drag them onto your Drive, or connect your
+  account once and Slipstream uploads them and gives you a link
+- Clips on Drive are only for you, unless you choose "Anyone with the link"
+- A Google project that you registered for YouTube works for Drive too
+
 ## 0.3.0
 
 - A live preview of what is being recorded, above the wave bar on the Replay page

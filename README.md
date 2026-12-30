@@ -10,16 +10,19 @@ button for it.
 
 ## Sharing
 
-Set up your accounts on the Socials page. The Share button on a clip, or after an export, offers:
+Set up your accounts on the Socials page. The Share button on a clip, or after an
+export, offers:
 
 - **Discord:** posts to one or more channels, on any of your servers, through webhooks
   that you create there. Clips over a server's size limit are posted as a smaller copy.
 - **YouTube:** opens the upload page with the file at hand. With an app of your own,
   registered with Google, Slipstream uploads directly.
+- **Google Drive:** opens your Drive with the file at hand. With that same app, Slipstream
+  uploads directly into a folder called Slipstream, and gives you a link.
 - **TikTok:** opens the upload page with the file at hand. TikTok lets only approved
   apps upload directly.
 
-Webhooks and YouTube access are stored encrypted, for your Windows account only.
+Webhooks and access to Google are stored encrypted, for your Windows account only.
 
 Clips saved by Slipstream contain the name of the application they show, such as
 "RuneLite", so you can filter by it. Whoever gets the file can read that name.
