@@ -42,6 +42,12 @@ packages = [
     p for p in packages
     if p["source"] and (p["name"], "v" + p["version"]) in used
 ]
+# Parts that are kept in this repository, and so are unknown to Cargo.
+packages.append({
+    "name": "whisper.cpp", "version": "1.8.3", "license": "MIT", "authors": [],
+    "license_file": None, "repository": "https://github.com/ggml-org/whisper.cpp",
+    "manifest_path": "crates/speech/whisper.cpp/README.md",
+})
 packages.sort(key=lambda p: (p["name"], p["version"]))
 
 # Many share the very same text, which is then listed once.

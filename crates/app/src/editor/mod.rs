@@ -1,5 +1,6 @@
 //! The editor: a list of projects, and the one that is open.
 
+mod captions;
 mod export;
 mod inspector;
 mod preview;
@@ -26,6 +27,7 @@ use crate::icons::{self, Icon};
 use crate::theme::{DEEP_BLUE, SIGN_BLUE, WHITE, bold};
 use crate::widgets::{main_button, modal, within};
 use crate::window::App;
+use captions::CaptionsDialog;
 use export::ExportDialog;
 
 /// Changes are written to disk this long after the last one.
@@ -83,6 +85,7 @@ struct Open {
     view: timeline::View,
     preview: preview::Preview,
     export: Option<ExportDialog>,
+    captions: Option<CaptionsDialog>,
     problem: Option<String>,
 }
 
@@ -403,6 +406,7 @@ impl Open {
             view: timeline::View::default(),
             preview: preview::Preview::default(),
             export: None,
+            captions: None,
             problem: None,
         }
     }
@@ -440,7 +444,7 @@ impl Open {
     fn show(&mut self, ui: &mut Ui, app: &mut App<'_>, library: &Library) -> bool {
         self.take_files(ui.ctx(), app);
         self.start_player(ui.ctx());
-        if self.export.is_none() {
+        if self.export.is_none() && self.captions.is_none() {
             self.keys(ui);
         }
         let line = ui.visuals().window_stroke.color;
@@ -477,6 +481,7 @@ impl Open {
             .frame(Frame::new().fill(line.gamma_multiply(0.25)))
             .show(ui, |ui| self.watch(ui));
         self.export_dialog(ui, app);
+        self.captions_dialog(ui);
 
         if ui.input(|i| !i.pointer.any_down()) {
             self.history.settle();
@@ -899,6 +904,13 @@ impl Open {
                     let text = Button::new("Add text");
                     if ui.add(text).on_hover_text("At the marker (T)").clicked() {
                         self.add_text();
+                    }
+                    let captions = Button::new("Captions");
+                    let hint = "Writes what is said on the video";
+                    let has_clips = !self.history.project().is_empty();
+                    let captions = ui.add_enabled(has_clips, captions);
+                    if captions.on_hover_text(hint).clicked() {
+                        self.ask_captions(app.controller.speech_folder());
                     }
                     let layer = Button::new("Add layer");
                     if ui.add(layer).clicked() {

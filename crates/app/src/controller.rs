@@ -752,6 +752,11 @@ impl Controller {
         self.0.path.with_file_name("projects")
     }
 
+    /// Where speech models are kept.
+    pub fn speech_folder(&self) -> PathBuf {
+        self.0.path.with_file_name("speech")
+    }
+
     /// Where sound effects and memes are kept.
     pub fn library_folder(&self) -> PathBuf {
         self.0.path.with_file_name("library")

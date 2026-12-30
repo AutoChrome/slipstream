@@ -1,5 +1,5 @@
 //! Downloads and uploads through WinHTTP, which is part of Windows and checks
-//! certificates. Only `update` and `publish` use this.
+//! certificates. Only `update`, `publish` and `speech` use this.
 
 use std::ffi::c_void;
 use std::io::Read;
@@ -94,6 +94,18 @@ fn parse(url: &str) -> Option<Address<'_>> {
 /// Downloads a file of up to `most` bytes. `progress` gets the number so far.
 /// Windows follows redirects, but never from HTTPS to HTTP.
 pub fn fetch(url: &str, most: u64, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, NetError> {
+    fetch_while(url, most, |bytes| {
+        progress(bytes);
+        ControlFlow::Continue(())
+    })
+}
+
+/// The same, but `progress` may stop the download.
+pub fn fetch_while(
+    url: &str,
+    most: u64,
+    mut progress: impl FnMut(u64) -> ControlFlow<()>,
+) -> Result<Vec<u8>, NetError> {
     let started = Instant::now();
     let features = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     let connection = Connection::open("GET", url, features, STEP_TIMEOUT_MS)?;
@@ -153,7 +165,9 @@ pub fn send(
         }
     }
     let status = connection.answer()?;
-    let body = connection.read(MOST_ANSWER, Instant::now(), &mut |_| {})?;
+    let body = connection.read(MOST_ANSWER, Instant::now(), &mut |_| {
+        ControlFlow::Continue(())
+    })?;
     Ok(Answer {
         status,
         body,
@@ -299,7 +313,7 @@ impl Connection {
         &self,
         most: u64,
         started: Instant,
-        progress: &mut impl FnMut(u64),
+        progress: &mut impl FnMut(u64) -> ControlFlow<()>,
     ) -> Result<Vec<u8>, NetError> {
         let mut data = Vec::new();
         let mut part = vec![0u8; 64 << 10];
@@ -326,7 +340,9 @@ impl Connection {
             if started.elapsed() > LONGEST {
                 return Err(NetError::TooSlow);
             }
-            progress(data.len() as u64);
+            if progress(data.len() as u64).is_break() {
+                return Err(NetError::Cancelled);
+            }
         }
     }
 }
@@ -382,6 +398,9 @@ mod tests {
     fn bad_answers_are_errors() {
         let (url, _server) = serve(ok(&[0; 5000]));
         assert!(matches!(fetch(&url, 4999, |_| {}), Err(NetError::TooLarge)));
+        let (url, _server) = serve(ok(&[0; 5000]));
+        let stopped = fetch_while(&url, 9999, |_| ControlFlow::Break(()));
+        assert!(matches!(stopped, Err(NetError::Cancelled)));
         let (url, _server) = serve(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into());
         assert!(matches!(
             fetch(&url, 10, |_| {}),

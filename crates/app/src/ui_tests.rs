@@ -1513,6 +1513,15 @@ fn pictures_freeze_repeat_move_and_take_over() {
     assert_eq!(again.steps[0].scale, 1.0);
     assert!(again.steps[1].scale != 1.0);
 
+    // Captions say what they need before anything is downloaded.
+    click(&mut harness, "Captions");
+    settle(&mut harness, 200);
+    picture(&mut harness, "captions.png");
+    harness.get_by_label_contains("downloaded once from huggingface.co");
+    harness.get_by_label("Download and make captions");
+    click(&mut harness, "Cancel");
+    assert!(!setup.dir.path().join("speech").exists());
+
     click(&mut harness, "Ready-made");
     settle(&mut harness, 200);
     picture(&mut harness, "ready-made.png");

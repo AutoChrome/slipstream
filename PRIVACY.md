@@ -18,6 +18,9 @@ receive your recordings, your settings or anything about how you use it.
 - **Updates:** it asks GitHub once a day whether there is a new version, and downloads
   it if you say so. You can turn the daily check off in Settings. As with any website,
   GitHub sees your IP address.
+- **Speech model:** captions need a speech model. The first time you ask for captions, it
+  is downloaded from Hugging Face (huggingface.co), which sees your IP address. The speech
+  itself is recognised on your PC and is never sent anywhere.
 - **Sharing:** when you press the button to share a clip, it goes directly from your PC
   to the service you chose, with the title and description you entered. That service's
   own privacy policy then applies. A clip can contain the name of the application it

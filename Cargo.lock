@@ -3221,6 +3221,7 @@ dependencies = [
  "slipstream-project",
  "slipstream-publish",
  "slipstream-shell",
+ "slipstream-speech",
  "slipstream-update",
  "slipstream-win",
  "tempfile",
@@ -3389,6 +3390,18 @@ dependencies = [
  "slipstream-core",
  "windows 0.101.0",
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "slipstream-speech"
+version = "0.6.0"
+dependencies = [
+ "cc",
+ "sha2",
+ "slipstream-core",
+ "slipstream-net",
+ "tempfile",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

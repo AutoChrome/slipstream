@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+- Freeze the picture at the marker (F), or show the last 3 seconds again in slow motion (R)
+- Movement in the editor: zoom in on a kill, or slide text across the screen. Choose a
+  ready-made one, or set the place and size at any moment and Slipstream moves between them
+- Transitions between clips that touch: crossfade, wipe, push or through black. The sound
+  goes along
+- Captions: Slipstream writes what is said on the video. This happens on your PC, with a
+  speech model that is downloaded once if you ask for it
+- Tags: group clips by boss, friend or session, and show one group at a time. You can tag
+  several clips at once
+- Old clips with a tag are never moved to the Recycle Bin
+- A privacy policy
+
 ## 0.6.0
 
 - Record the sound of chosen apps only, so music and notifications stay out of clips

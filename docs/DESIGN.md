@@ -6,9 +6,10 @@ one.
 
 ## Rules that must not be broken
 
-- Only `update` and `publish` use the network, through `net` and over HTTPS. `update`
+- Only `update`, `publish` and `speech` use the network, through `net` and over HTTPS. `update`
   downloads releases from GitHub and sends nothing about the user, the PC or the
   clips. `publish` sends a clip only after the user has pressed the button for it.
+  `speech` downloads a model the first time the user asks for captions, and sends nothing.
   There is no telemetry. Media Foundation is started with `MFSTARTUP_NOSOCKET`, and output to
   network shares is refused.
 - Nothing downloaded is run, or even written to disk, before its signature and
@@ -40,6 +41,7 @@ one.
 | `library` | Sound effects and memes, built in and the user's own | Forbidden |
 | `net` | Downloads and uploads through WinHTTP | Yes |
 | `publish` | Discord, YouTube and Google Drive | Forbidden |
+| `speech` | Captions: whisper.cpp and its models | Yes |
 | `update` | Finding, checking and installing new versions | Yes |
 | `app` | The program itself: window, settings and editor page | Forbidden |
 | `tools/encoder-probe` | Tests a PC's encoders | Forbidden |
@@ -170,6 +172,28 @@ Windows' reader has habits that `media` corrects, each guarded by a test:
   again a few times, after longer and longer waits.
 - An export carries on when the window is closed.
 
+**Movement and transitions** are in `project::motion`, as plain sums without a GPU:
+`Layer::shown` says which clips are seen at a moment, where, how strongly and through
+which window. The preview and the export both draw that list.
+
+- The steps of a movement are at moments of the source, not of the timeline. So they stay
+  with the same image when a clip is cut, trimmed or made faster.
+- A transition happens at the start of the second clip, while the first plays on past its
+  end. If its file has no more footage, its last image stays. Nothing on the timeline moves.
+- A frozen clip has one moment of its source and a length of its own, without sound.
+
+**Captions** (`speech`) are found by whisper.cpp, which runs on the processor. Its sources
+are in `crates/speech/whisper.cpp`, unchanged, and are compiled by `build.rs` with the
+C++ compiler that Rust needs anyway. `shim.cpp` leaves only four functions for Rust to
+call, so none of the library's structs have to be described twice.
+
+- It needs AVX2, which is checked before anything is called.
+- The models are pinned by address and SHA-256. They are checked after the download and
+  each time before use, because the C++ code trusts them.
+- The model makes up words where there is silence. Captions of quiet parts are left out.
+- `cargo test -p slipstream -- --ignored spoken_words` checks real recognition with a voice
+  of Windows. It needs `SLIPSTREAM_SPEECH` to be a folder with a model.
+
 ## Setup
 
 - `slipstream-setup.exe` is the same file as `slipstream.exe`. With "setup" in its
@@ -237,14 +261,16 @@ The name of the program in front, from its file's description, is noted at every
 keyframe. The most frequent one goes into a `uuid` box at the end of the file, which
 players skip. Window titles are never used, as they can be private.
 
-Bookmarks and the star are kept in boxes of the same kind. Setting a star adds 25
-bytes once, and from then on changes a single one. The file keeps its date.
+Bookmarks, tags and the star are kept in boxes of the same kind. Setting a star adds 25
+bytes once, and from then on changes a single one. Tags take up 536 bytes, which are
+written over when they change. The file keeps its date. All changes go through one thread,
+as two at a time could damage a file.
 
 Trimming (`mp4::Cuttable`) copies the packets, so nothing is encoded again. The start
 can therefore only be at a keyframe, about once a second.
 
 Tidying is off by default. `app::tidy` moves clips to the Recycle Bin only if they are
-old, made by Slipstream, still have the name they were given, have no star and are in
+old, made by Slipstream, still have the name they were given, have no star or tag and are in
 no project. Exports stay. If a project cannot be read, nothing is moved, and neither is
 a file that Windows would delete for good.
 

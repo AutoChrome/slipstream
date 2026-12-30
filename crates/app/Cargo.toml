@@ -21,6 +21,7 @@ slipstream-mp4.workspace = true
 slipstream-project.workspace = true
 slipstream-publish.workspace = true
 slipstream-shell.workspace = true
+slipstream-speech.workspace = true
 slipstream-update.workspace = true
 slipstream-win.workspace = true
 

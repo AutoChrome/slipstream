@@ -1,0 +1,20 @@
+[package]
+name = "slipstream-speech"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+sha2.workspace = true
+slipstream-core.workspace = true
+slipstream-net.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+
+[lints]
+workspace = true

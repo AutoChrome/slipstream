@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod export;
+mod listen;
 mod loader;
 mod mixer;
 mod player;
@@ -13,6 +14,7 @@ mod stretch;
 mod thumbnails;
 
 pub use export::{Export, ExportSettings, Progress, copy_start};
+pub use listen::{listen, sound_names};
 pub use mixer::Mixer;
 pub use player::{Player, PlayerStatus};
 pub use prepare::{Plan, plan};

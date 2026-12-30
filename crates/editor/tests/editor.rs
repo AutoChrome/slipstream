@@ -3,6 +3,7 @@
 //!
 //! `cargo test -p slipstream-editor -- --ignored`
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -12,7 +13,8 @@ use std::time::{Duration, Instant};
 use slipstream_core::Ticks;
 use slipstream_core::config::Codec;
 use slipstream_editor::{
-    Export, ExportSettings, Mixer, Player, Size, Thumbnails, WAVE_RATE, copy_start, probe,
+    Export, ExportSettings, Mixer, Player, Size, Thumbnails, WAVE_RATE, copy_start, listen, probe,
+    sound_names,
 };
 use slipstream_project::{ChromaKey, Look, Project, Text, Transition, TransitionKind};
 use slipstream_win::MediaRuntime;
@@ -647,6 +649,48 @@ fn transitions_still_pictures_and_movement_are_exported() {
     let moving = export(&project, settings(dir.path(), "moving"));
     near(colour_at(&moving, 100, 180), red);
     near(colour_at(&moving, 50, 180), [0; 3]);
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn one_sound_is_listened_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.mp4");
+    run(
+        "ffmpeg",
+        "-f lavfi -i color=black:s=320x240:r=30:d=3 -f lavfi -i sine=f=300:d=3 -f lavfi -i anullsrc=d=3 -map 0 -map 1 -map 2 -metadata:s:a:0 handler_name=System -metadata:s:a:1 handler_name=Microphone -pix_fmt yuv420p -c:v libx264 -c:a aac",
+        &path,
+        &[],
+    );
+    let media = {
+        let _runtime = MediaRuntime::new().unwrap();
+        probe(&path).unwrap()
+    };
+    let mut project = Project::new(640, 360, 30);
+    let id = project.add(media, 0, millis(1_000));
+    assert_eq!(sound_names(&project), ["System", "Microphone"]);
+    // How loud it is in the video does not matter for this.
+    project.clip_mut(id).unwrap().sounds[0].volume = 0.1;
+    let loudest = |project: &Project, only: Option<&str>| {
+        let (mut most, mut frames, mut end) = (0.0f32, 0, 0.0);
+        listen(project, only, |piece, done| {
+            most = piece.iter().flatten().fold(most, |m, s| m.max(s.abs()));
+            frames += piece.len();
+            end = done;
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert!((192_000..=196_800).contains(&frames), "{frames}");
+        assert_eq!(end, 1.0);
+        most
+    };
+    assert!(loudest(&project, None) > 0.1);
+    assert!(loudest(&project, Some("System")) > 0.1);
+    assert!(loudest(&project, Some("Microphone")) < 0.001);
+    let stopped = listen(&project, None, |_, _| ControlFlow::Break(()));
+    assert!(stopped.is_err());
+    project.clip_mut(id).unwrap().sounds[0].muted = true;
+    assert_eq!(sound_names(&project), ["Microphone"]);
 }
 
 #[test]
