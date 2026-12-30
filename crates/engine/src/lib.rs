@@ -1,6 +1,7 @@
 //! Connects capture, scaling and encoding, and runs them on their own thread.
 #![forbid(unsafe_code)]
 
+mod app_log;
 pub mod pacer;
 mod pipeline;
 mod recording;

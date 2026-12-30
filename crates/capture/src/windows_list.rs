@@ -1,7 +1,8 @@
 use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, IsWindowVisible, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindowVisible, WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
@@ -15,7 +16,8 @@ pub struct WindowInfo {
     pub title: String,
 }
 
-/// Windows a user would recognise as open, frontmost first.
+/// Windows a user would recognise as open, frontmost first. Not those of this
+/// program.
 pub fn open_windows() -> Vec<WindowInfo> {
     let mut found: Vec<WindowInfo> = vec![];
     // SAFETY: `collect` only uses the pointer during this call, on this thread,
@@ -27,11 +29,19 @@ pub fn open_windows() -> Vec<WindowInfo> {
 extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
     let mut title = [0u16; 256];
     let mut cloaked = 0u32;
+    let mut process = 0u32;
     // SAFETY: every call accepts a window that has just closed, and the output
     // buffers are writable with their sizes given.
     let length = unsafe {
         let style = GetWindowLongW(window, GWL_EXSTYLE) as u32;
         if !IsWindowVisible(window).as_bool() || style & WS_EX_TOOLWINDOW.0 != 0 {
+            return TRUE;
+        }
+        // Windows asks a window of this very process for its title, and waits
+        // for the answer. If the thread of that window were waiting for this
+        // one, neither would ever go on.
+        GetWindowThreadProcessId(window, Some(&mut process));
+        if process == std::process::id() {
             return TRUE;
         }
         // Suspended apps and windows on other desktops count as visible, but

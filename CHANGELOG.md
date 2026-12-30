@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- Fixed: if Slipstream was in front when recording started, nothing was recorded, a
+  processor core was kept busy, and the window froze later
+- Fixed: the window could freeze while Slipstream looked for open apps
+- New versions are found as soon as they are published
+- The daily check for updates is once a day again, not once an hour
+
 ## 0.2.1
 
 - Post a clip to several Discord channels at once. They are listed by server, and the

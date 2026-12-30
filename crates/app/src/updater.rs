@@ -147,7 +147,7 @@ impl<H: Host> Worker<H> {
         match check(Version::current()) {
             Ok(found) => {
                 // If this fails, the next check is only sooner.
-                let _ = std::fs::write(&self.stamp, "");
+                let _ = mark(&self.stamp);
                 let is_new = found.as_ref() != before.release();
                 let version = found.as_ref().map(|r| r.version);
                 self.set(found.map_or(UpdateState::UpToDate, UpdateState::Available));
@@ -199,6 +199,12 @@ impl<H: Host> Worker<H> {
     }
 }
 
+/// Remembers that there was a check just now.
+fn mark(stamp: &Path) -> std::io::Result<()> {
+    // Windows leaves the time as it was if nothing is written.
+    std::fs::write(stamp, "checked")
+}
+
 /// Whether the last check was a day ago. Also if the clock was turned back.
 fn is_due(stamp: &Path) -> bool {
     std::fs::metadata(stamp)
@@ -226,5 +232,10 @@ mod tests {
         assert!(is_due(&stamp));
         file.set_modified(now + DAY).unwrap();
         assert!(is_due(&stamp));
+        for _ in 0..2 {
+            file.set_modified(now - DAY - HOUR).unwrap();
+            mark(&stamp).unwrap();
+            assert!(!is_due(&stamp));
+        }
     }
 }

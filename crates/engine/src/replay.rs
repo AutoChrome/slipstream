@@ -21,6 +21,7 @@ use slipstream_core::{Packet, Ticks, TrackId, config};
 use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Sample, VideoTrack, append_app_name, write_clip};
 use slipstream_win::{adapters, now};
 
+use crate::app_log::AppLog;
 use crate::recording::{ActiveRecording, Outcome};
 use crate::{EngineError, StreamInfo, VideoEvent, VideoRecorder, VideoRequest};
 
@@ -202,7 +203,7 @@ impl Replay {
             active: None,
             writers: 0,
             names: AppNames::default(),
-            apps: VecDeque::new(),
+            apps: AppLog::default(),
         };
         let thread = std::thread::Builder::new()
             .name("replay buffer".into())
@@ -321,7 +322,7 @@ struct Worker {
     writers: usize,
     names: AppNames,
     /// Which application was used, about once a second.
-    apps: VecDeque<(Ticks, String)>,
+    apps: AppLog,
 }
 
 impl Worker {
@@ -504,7 +505,7 @@ impl Worker {
         if let Some(active) = self.active.take() {
             // A frozen last image would only pad the file.
             let end = self.ring.received_until(TrackId::Video).unwrap_or(until);
-            let app = self.main_app(active.start, end);
+            let app = self.apps.main_app(active.start, end);
             active.finish(until.min(end), app);
         }
     }
@@ -619,27 +620,11 @@ impl Worker {
             Source::Window(window) => self.names.of_window(window),
             Source::Screen(_) => self.names.in_front(),
         };
-        self.apps.extend(app.map(|app| (time, app)));
         // A recording may go on for longer than the buffer remembers.
         let recorded = self.active.as_ref().map(|a| a.start);
         let held = self.ring.gops().next().map(|(start, _)| start);
         let oldest = [recorded, held].into_iter().flatten().min();
-        while self.apps.front().map(|a| a.0) < oldest {
-            self.apps.pop_front();
-        }
-    }
-
-    /// The application used most between two times.
-    fn main_app(&self, from: Ticks, to: Ticks) -> Option<String> {
-        let mut counts: Vec<(&str, usize)> = vec![];
-        for (_, app) in self.apps.iter().filter(|(t, _)| (from..=to).contains(t)) {
-            match counts.iter_mut().find(|(name, _)| name == app) {
-                Some((_, count)) => *count += 1,
-                None => counts.push((app, 1)),
-            }
-        }
-        let most = counts.into_iter().max_by_key(|(_, count)| *count);
-        most.map(|(name, _)| name.to_owned())
+        self.apps.note(time, app, oldest);
     }
 
     fn count_drops(&mut self) {
@@ -759,7 +744,7 @@ impl Worker {
         };
         let snapshot = self.ring.snapshot(until, save.recent).ok_or(EMPTY)?;
         let info = self.info.clone().ok_or(EMPTY)?;
-        let app = self.main_app(snapshot.start, snapshot.end);
+        let app = self.apps.main_app(snapshot.start, snapshot.end);
         self.jobs
             .try_send(Job {
                 snapshot,

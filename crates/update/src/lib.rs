@@ -11,6 +11,8 @@ mod release;
 pub use install::{go_back, start, swap};
 pub use release::{PUBLIC_KEY, Release, Version, sign};
 
+use std::time::SystemTime;
+
 use slipstream_net::{NetError, fetch};
 
 /// Larger than any release will be.
@@ -54,7 +56,11 @@ impl From<NetError> for UpdateError {
 
 /// Looks up the newest release, and returns it if it is newer than `current`.
 pub fn check(current: Version) -> Result<Option<Release>, UpdateError> {
-    let url = format!("{RELEASES}/latest/download/{MANIFEST}");
+    // GitHub remembers its answer for a few minutes, so a new release would not
+    // be seen at once. It does not if the address is a new one.
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let seconds = now.map_or(0, |t| t.as_secs());
+    let url = format!("{RELEASES}/latest/download/{MANIFEST}?t={seconds}");
     let manifest = fetch(&url, MAX_MANIFEST_BYTES, |_| {})?;
     let release = Release::verify(&manifest, &PUBLIC_KEY)?;
     Ok((release.version > current).then_some(release))
