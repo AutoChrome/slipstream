@@ -7,6 +7,7 @@ use slipstream_core::Ticks;
 use crate::app_name::name_in;
 use crate::bookmarks::{LONGEST_BOX, bookmarks_in};
 use crate::star::star_in;
+use crate::tags::tags_in;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -17,6 +18,8 @@ pub struct Facts {
     pub bookmarks: Vec<Ticks>,
     /// The user marked it as a favourite.
     pub is_starred: bool,
+    /// The user's own labels.
+    pub tags: Vec<String>,
 }
 
 /// Quick even for large files, as only the start of each of their parts is read.
@@ -27,6 +30,9 @@ pub fn read_facts(file: &mut (impl Read + Seek)) -> std::io::Result<Facts> {
         b"uuid" => {
             facts.app = name_in(start).or(facts.app.take());
             facts.is_starred = star_in(start).unwrap_or(facts.is_starred);
+            if let Some(tags) = tags_in(start) {
+                facts.tags = tags;
+            }
             if let Some(bookmarks) = bookmarks_in(start) {
                 facts.bookmarks = bookmarks;
             }
@@ -132,6 +138,7 @@ mod tests {
             app,
             bookmarks,
             is_starred: false,
+            tags: vec![],
         };
         assert_eq!(read(&file), all);
         let size = file.len();

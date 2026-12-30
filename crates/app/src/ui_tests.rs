@@ -1122,6 +1122,84 @@ fn clips_are_starred() {
 
 #[test]
 #[ignore = "needs a GPU and ffmpeg"]
+fn clips_are_grouped_by_tags() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    controller.toggle_pause();
+    let clips = setup.clips();
+    let source = "-f lavfi -i testsrc2=s=640x360:r=10:d=5 -pix_fmt yuv420p -c:v libx264";
+    ffmpeg(source, &clips.join("First.mp4"));
+    for name in ["Second.mp4", "Third.mp4"] {
+        std::fs::copy(clips.join("First.mp4"), clips.join(name)).unwrap();
+    }
+    let date = || clips.join("First.mp4").metadata().unwrap().modified();
+    let modified = date().unwrap();
+    let tags = |name: &str| {
+        let mut file = std::fs::File::open(clips.join(name)).unwrap();
+        slipstream_mp4::read_facts(&mut file).unwrap().tags
+    };
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 860.0));
+    click(&mut harness, "Clips");
+    wait_for(&mut harness, "all cards", |h| {
+        h.query_all_by_label("Star").count() == 3
+    });
+    settle(&mut harness, 500);
+
+    // Two at once, with a new tag.
+    click(&mut harness, "Select clips");
+    click(&mut harness, "Select First");
+    click(&mut harness, "Select Second");
+    harness.get_by_label("2 clips selected");
+    picture(&mut harness, "selecting.png");
+    click(&mut harness, "Tag selected");
+    // The other one is the search.
+    let new = |h: &Harness<'_>| h.get_all_by_role(Role::TextInput).last().unwrap().rect();
+    let place = new(&harness).center();
+    harness.drag_at(place);
+    harness.run_steps(1);
+    harness.drop_at(place);
+    harness.run_steps(2);
+    harness.event(egui::Event::Text("Zulrah".into()));
+    harness.run_steps(2);
+    click(&mut harness, "Add tag");
+    picture(&mut harness, "tagging.png");
+    click(&mut harness, "Save tags");
+    wait_for(&mut harness, "both tags", |_| {
+        tags("First.mp4") == ["Zulrah"] && tags("Second.mp4") == ["Zulrah"]
+    });
+    assert_eq!(date().unwrap(), modified);
+    click(&mut harness, "Done");
+
+    // The collection has just those two.
+    click(&mut harness, "Zulrah (2)");
+    harness.get_by_label("Play First");
+    harness.get_by_label("Play Second");
+    assert!(harness.query_by_label("Play Third").is_none());
+    picture(&mut harness, "collection.png");
+
+    // One of them alone loses it, from its own menu.
+    harness.get_all_by_label("More").next().unwrap().click();
+    harness.run_steps(3);
+    click(&mut harness, "Tags");
+    click(&mut harness, "Zulrah");
+    click(&mut harness, "Save tags");
+    wait_for(&mut harness, "one tag", |h| {
+        h.query_by_label("Zulrah (1)").is_some()
+    });
+    click(&mut harness, "Remove tag");
+    click(&mut harness, "Remove");
+    wait_for(&mut harness, "no tags", |_| {
+        tags("First.mp4").is_empty() && tags("Second.mp4").is_empty()
+    });
+    settle(&mut harness, 200);
+    harness.get_by_label("Play Third");
+    drop(harness);
+    controller.stop();
+}
+
+#[test]
+#[ignore = "needs a GPU and ffmpeg"]
 fn a_clip_is_trimmed() {
     let setup = Setup::new();
     let controller = &setup.controller;
@@ -1132,6 +1210,9 @@ fn a_clip_is_trimmed() {
     let mut file = std::fs::File::options().append(true).open(&path).unwrap();
     slipstream_mp4::append_app_name(&mut file, "RuneLite").unwrap();
     slipstream_mp4::append_bookmarks(&mut file, &[Ticks::from_secs(12)]).unwrap();
+    drop(file);
+    let mut file = std::fs::File::options().read(true).write(true).open(&path);
+    slipstream_mp4::set_tags(file.as_mut().unwrap(), &["Boss".into()]).unwrap();
     drop(file);
     let mut closed = Closed::Dismissed;
     let mut harness = setup.harness(&mut closed, vec2(1280.0, 860.0));
@@ -1168,6 +1249,7 @@ fn a_clip_is_trimmed() {
     assert!((length - 4.97).abs() < 0.05, "{length}");
     assert_eq!(facts.app.as_deref(), Some("RuneLite"));
     assert_eq!(facts.bookmarks, [Ticks::from_secs(2)]);
+    assert_eq!(facts.tags, ["Boss"]);
     wait_for(&mut harness, "the end", |h| {
         h.query_by_label("End").is_none()
     });
@@ -1352,6 +1434,95 @@ fn recording_follows_the_chosen_apps() {
     );
     drop(harness);
     controller.stop();
+}
+
+#[test]
+#[ignore = "needs a GPU and ffmpeg"]
+fn pictures_freeze_repeat_move_and_take_over() {
+    let setup = Setup::new();
+    setup.controller.toggle_pause();
+    ffmpeg(
+        "-f lavfi -i testsrc2=s=1280x720:r=60:d=8 -f lavfi -i sine=f=300:d=8 -pix_fmt yuv420p -c:v libx264 -g 60 -c:a aac",
+        &setup.clips().join("Boss fight.mp4"),
+    );
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1360.0, 860.0));
+    click(&mut harness, "Clips");
+    settle(&mut harness, 1_000);
+    click(&mut harness, "Edit");
+    let name = "Boss fight on the timeline";
+    wait_for(&mut harness, "clip on the timeline", |h| {
+        h.query_by_label(name).is_some()
+    });
+    settle(&mut harness, 500);
+    let file = setup.dir.path().join("projects").join("Boss fight.toml");
+    let load = |harness: &mut Harness<'_>| {
+        settle(harness, 2_300);
+        Project::load(&file).unwrap()
+    };
+    let ruler = harness.get_by_label("Ruler").rect().center().y;
+    let whole = harness.get_by_label(name).rect();
+    let go = |harness: &mut Harness<'_>, x: f32| {
+        harness.drag_at(Pos2::new(x, ruler));
+        harness.run_steps(1);
+        harness.drop_at(Pos2::new(x, ruler));
+        settle(harness, 300);
+    };
+
+    // Freeze it in the middle, and then repeat what came before that.
+    go(&mut harness, whole.center().x);
+    harness.key_press(Key::F);
+    harness.run_steps(3);
+    harness.get_by_label_contains("A frozen picture");
+    harness.key_press(Key::R);
+    harness.run_steps(3);
+    let project = load(&mut harness);
+    let clips = &project.layers[0].clips;
+    assert_eq!(clips.len(), 4);
+    assert_eq!(clips.iter().filter(|c| c.frozen.is_some()).count(), 1);
+    let again = clips.iter().find(|c| c.speed == 0.5).unwrap();
+    assert_eq!(again.length(), Ticks::from_secs(6));
+    assert_eq!(project.length(), Ticks::from_secs(16));
+
+    // It is selected. Let it take over with a wipe.
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Transition")
+        .click();
+    harness.run_steps(4);
+    click(&mut harness, "Wipe");
+    settle(&mut harness, 200);
+    // One step, and another by making it larger elsewhere.
+    harness.get_by_label("Add step").scroll_to_me();
+    harness.run_steps(8);
+    click(&mut harness, "Add step");
+    harness.get_by_label("Remove step");
+    let scale = whole.width() / 8.0;
+    go(&mut harness, whole.center().x + scale * 2.0);
+    let size = harness.get_by_role_and_label(Role::Slider, "Size").rect();
+    let handle = Pos2::new(size.left() + 30.0, size.center().y);
+    drag(&mut harness, handle, handle + vec2(30.0, 0.0));
+    settle(&mut harness, 500);
+    picture(&mut harness, "motion.png");
+    let project = load(&mut harness);
+    let again = project.clips().find(|c| c.speed == 0.5).unwrap();
+    assert_eq!(
+        again.enter.unwrap().kind,
+        slipstream_project::TransitionKind::Wipe
+    );
+    assert_eq!(again.steps.len(), 2);
+    assert_eq!(again.steps[0].scale, 1.0);
+    assert!(again.steps[1].scale != 1.0);
+
+    click(&mut harness, "Ready-made");
+    settle(&mut harness, 200);
+    picture(&mut harness, "ready-made.png");
+    click(&mut harness, "Slow zoom in");
+    let project = load(&mut harness);
+    let again = project.clips().find(|c| c.speed == 0.5).unwrap();
+    assert_eq!(again.steps.len(), 2);
+    assert!(again.steps[1].scale > again.steps[0].scale);
+    drop(harness);
+    setup.controller.stop();
 }
 
 #[test]

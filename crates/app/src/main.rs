@@ -25,6 +25,7 @@ mod sharing;
 mod socials;
 mod sound_devices;
 mod strip;
+mod tags;
 mod textures;
 mod theme;
 mod tidy;

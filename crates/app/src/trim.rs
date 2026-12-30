@@ -12,7 +12,7 @@ use eframe::egui::{
 use slipstream_core::Ticks;
 use slipstream_core::output::{rename_file, write_new_file};
 use slipstream_editor::{Player, Size};
-use slipstream_mp4::{Cuttable, Mp4Error, set_starred};
+use slipstream_mp4::{Cuttable, Mp4Error, set_starred, set_tags};
 use slipstream_project::Project;
 
 use crate::clips::{paint_flag, recycle};
@@ -487,6 +487,10 @@ pub fn write(
     let name = format!("{} trimmed", short.trim_end());
     let new = write_new_file::<Mp4Error>(folder, &name, "mp4", |out| {
         source.write(&mut file, out, from, to)?;
+        // Both are about what is seen, so a short copy belongs there too.
+        if !source.facts().tags.is_empty() {
+            set_tags(out, &source.facts().tags)?;
+        }
         if let Ok(time) = modified
             && remove.is_some()
         {

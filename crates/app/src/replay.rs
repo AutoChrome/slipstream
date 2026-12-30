@@ -73,6 +73,8 @@ impl ReplayPage {
             let columns = Cards::columns(ui);
             let latest: Vec<_> = library.files.iter().take(columns * 2).cloned().collect();
             for files in latest.chunks(columns) {
+                // Choosing several belongs to the page with all of them.
+                cards.tags.selected = None;
                 cards.row(ui, app, library, files);
             }
         });

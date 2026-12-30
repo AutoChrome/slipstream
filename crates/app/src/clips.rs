@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
@@ -13,12 +14,13 @@ use eframe::egui::{
 use slipstream_core::Ticks;
 use slipstream_core::output::rename_file;
 use slipstream_editor::Size;
-use slipstream_mp4::{Facts, read_facts, set_starred};
+use slipstream_mp4::{Facts, read_facts, set_starred, set_tags};
 use slipstream_shell::{local_time, move_to_recycle_bin, open_file, show_in_folder};
 
 use crate::controller::Controller;
 use crate::format;
 use crate::icons::{self, Icon};
+use crate::tags::Tags;
 use crate::theme::{DEEP_BLUE, PALE_BLUE, SIGN_BLUE, WHITE, YELLOW, bold, regular};
 use crate::widgets::{choice, main_button, modal, style_for_blue, within};
 use crate::window::{App, Go};
@@ -77,8 +79,8 @@ pub struct Library {
     /// What is known about each file, as it was when last changed.
     facts: Arc<Mutex<AllFacts>>,
     is_reading: Arc<AtomicBool>,
-    /// Why a star could not be stored.
-    star_problem: Arc<Mutex<Option<String>>>,
+    worker: OnceLock<Sender<Task>>,
+    problem: Arc<Mutex<Option<String>>>,
 }
 
 type AllFacts = HashMap<PathBuf, (SystemTime, Facts)>;
@@ -131,47 +133,45 @@ impl Library {
         facts.unwrap_or_default()
     }
 
-    /// Shown at once, and stored in the background, as the file may be in use
-    /// for a moment.
     pub fn star(&self, ctx: &egui::Context, file: &SavedFile, is_starred: bool) {
-        let known = self.facts.clone();
-        let set = |known: &Mutex<AllFacts>, path: &Path, on: bool| {
-            let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some((_, facts)) = known.get_mut(path) {
-                facts.is_starred = on;
-            }
-        };
-        set(&known, &file.path, is_starred);
-        let (path, name) = (file.path.clone(), file.name.clone());
-        let (problem, ctx) = (self.star_problem.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let mut result = store_star(&path, is_starred);
-            for _ in 0..20 {
-                if result.is_ok() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-                result = store_star(&path, is_starred);
-            }
-            let failed = match result {
-                // A look that began before the change may have ended after it.
-                Ok(facts) => {
-                    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
-                    known.insert(path, facts);
-                    None
-                }
-                Err(e) => {
-                    set(&known, &path, !is_starred);
-                    Some(format!("The star of {name} could not be changed: {e}"))
-                }
-            };
-            *problem.lock().unwrap_or_else(PoisonError::into_inner) = failed;
-            ctx.request_repaint();
-        });
+        self.change(ctx, file, Change::Star(is_starred));
     }
 
-    pub fn star_problem(&self) -> Option<String> {
-        let problem = self.star_problem.lock();
+    /// Shown at once, and stored in the background, as the file may be in use
+    /// for a moment. One after the other, because two at the same time could
+    /// damage a file.
+    pub fn change(&self, ctx: &egui::Context, file: &SavedFile, change: Change) {
+        let old = {
+            let mut known = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+            known.get_mut(&file.path).map(|(_, facts)| {
+                let old = facts.clone();
+                change.apply(facts);
+                old
+            })
+        };
+        let task = Task {
+            path: file.path.clone(),
+            name: file.name.clone(),
+            change,
+            old,
+            ctx: ctx.clone(),
+        };
+        let worker = self.worker.get_or_init(|| {
+            let (sender, tasks) = channel::<Task>();
+            let (known, problem) = (self.facts.clone(), self.problem.clone());
+            std::thread::spawn(move || {
+                for task in tasks {
+                    task.run(&known, &problem);
+                }
+            });
+            sender
+        });
+        let _ = worker.send(task);
+    }
+
+    /// Why a star or tags could not be stored.
+    pub fn problem(&self) -> Option<String> {
+        let problem = self.problem.lock();
         problem.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
@@ -180,17 +180,81 @@ impl Library {
     }
 }
 
-/// The file keeps its date, which is when the clip was made.
-fn store_star(path: &Path, is_starred: bool) -> std::io::Result<(SystemTime, Facts)> {
-    let mut file = std::fs::File::options().read(true).write(true).open(path)?;
-    let modified = file.metadata()?.modified()?;
-    // Setting it first keeps Windows from changing it on each write, so nobody
-    // ever sees another date.
-    file.set_modified(modified)?;
-    let result = set_starred(&mut file, is_starred);
-    file.set_modified(modified)?;
-    result?;
-    Ok((modified, read_facts(&mut file)?))
+/// Something the user says about a clip.
+#[derive(Debug, Clone)]
+pub enum Change {
+    Star(bool),
+    Tags(Vec<String>),
+}
+
+impl Change {
+    fn apply(&self, facts: &mut Facts) {
+        match self {
+            Self::Star(on) => facts.is_starred = *on,
+            Self::Tags(tags) => facts.tags.clone_from(tags),
+        }
+    }
+
+    /// The file keeps its date, which is when the clip was made.
+    fn store(&self, path: &Path) -> std::io::Result<(SystemTime, Facts)> {
+        let mut file = std::fs::File::options().read(true).write(true).open(path)?;
+        let modified = file.metadata()?.modified()?;
+        // Setting it first keeps Windows from changing it on each write, so
+        // nobody ever sees another date.
+        file.set_modified(modified)?;
+        let result = match self {
+            Self::Star(on) => set_starred(&mut file, *on),
+            Self::Tags(tags) => set_tags(&mut file, tags),
+        };
+        file.set_modified(modified)?;
+        result?;
+        Ok((modified, read_facts(&mut file)?))
+    }
+}
+
+struct Task {
+    path: PathBuf,
+    name: String,
+    change: Change,
+    old: Option<Facts>,
+    ctx: egui::Context,
+}
+
+impl Task {
+    fn run(self, known: &Mutex<AllFacts>, problem: &Mutex<Option<String>>) {
+        let mut result = self.change.store(&self.path);
+        for _ in 0..20 {
+            // Trying again does not help against a file that is not right.
+            let is_final = |e: &std::io::Error| e.kind() == std::io::ErrorKind::InvalidData;
+            if result.as_ref().map_or_else(is_final, |_| true) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            result = self.change.store(&self.path);
+        }
+        let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+        let failed = match result {
+            // A look that began before the change may have ended after it.
+            Ok(facts) => {
+                known.insert(self.path, facts);
+                None
+            }
+            Err(e) => {
+                if let (Some((_, facts)), Some(old)) = (known.get_mut(&self.path), self.old) {
+                    *facts = old;
+                }
+                let what = match self.change {
+                    Change::Star(_) => "star",
+                    Change::Tags(_) => "tags",
+                };
+                let name = self.name;
+                Some(format!("The {what} of {name} could not be changed: {e}"))
+            }
+        };
+        drop(known);
+        *problem.lock().unwrap_or_else(PoisonError::into_inner) = failed;
+        self.ctx.request_repaint();
+    }
 }
 
 /// Something the user is asked about a clip.
@@ -202,6 +266,7 @@ enum Question {
 /// The cards, and the questions they lead to.
 #[derive(Default)]
 pub struct Cards {
+    pub tags: Tags,
     question: Option<Question>,
     problem: Option<String>,
 }
@@ -239,7 +304,13 @@ impl Cards {
     ) {
         let picture = Rect::from_min_size(rect.min, vec2(CARD, CARD * 9.0 / 16.0));
         let play = ui.interact(picture, ui.scope_id().with("play"), Sense::click());
-        play.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Play {}", file.name)));
+        let is_selecting = self.tags.selected.is_some();
+        play.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, true, {
+                let verb = if is_selecting { "Select" } else { "Play" };
+                format!("{verb} {}", file.name)
+            })
+        });
         let painter = ui.painter().clone();
         painter.rect_filled(picture, 6.0, DEEP_BLUE);
         let media = app.thumbnails.media(&file.path);
@@ -281,15 +352,37 @@ impl Cards {
             let centre = Align2::CENTER_CENTER;
             painter.text(picture.center(), centre, text, regular(14.0), PALE_BLUE);
         }
-        if play.hovered() || play.has_focus() {
+        let is_pointed_at = play.hovered() || play.has_focus();
+        if is_pointed_at {
             let ink = ui.visuals().strong_text_color();
             let stroke = Stroke::new(2.0, ink);
             painter.rect_stroke(picture.expand(2.0), 7.0, stroke, StrokeKind::Middle);
+        }
+        if is_pointed_at && !is_selecting {
             painter.circle_filled(picture.center(), 24.0, SIGN_BLUE);
             let mark = Rect::from_center_size(picture.center(), Vec2::splat(24.0));
             icons::paint(&painter, mark, Icon::Play, WHITE);
         }
-        if play.clicked() {
+        if let Some(selected) = &mut self.tags.selected {
+            let is_selected = selected.contains(&file.path);
+            if play.clicked() {
+                if is_selected {
+                    selected.remove(&file.path);
+                } else {
+                    selected.insert(file.path.clone());
+                }
+            }
+            let mark = Rect::from_center_size(picture.center(), Vec2::splat(40.0));
+            painter.rect_filled(mark, 8.0, SIGN_BLUE);
+            painter.rect_stroke(mark, 8.0, Stroke::new(2.0, WHITE), StrokeKind::Inside);
+            if is_selected {
+                let tick = [(-9.0, 0.0), (-3.0, 7.0), (10.0, -8.0)];
+                let tick = tick.map(|(dx, dy)| mark.center() + vec2(dx, dy));
+                painter.line(tick.to_vec(), Stroke::new(4.0, WHITE));
+                let stroke = Stroke::new(3.0, YELLOW);
+                painter.rect_stroke(picture, 6.0, stroke, StrokeKind::Outside);
+            }
+        } else if play.clicked() {
             let _ = open_file(&file.path);
         }
 
@@ -338,8 +431,13 @@ impl Cards {
             let age = SystemTime::now()
                 .duration_since(file.modified)
                 .unwrap_or_default();
-            let details = format!("{}, {}", format::age(age), format::size(file.bytes));
-            ui.add(Label::new(RichText::new(details).small().weak()).truncate());
+            let mut details = format!("{}, {}", format::age(age), format::size(file.bytes));
+            let tags = library.facts(file).tags.join(", ");
+            if !tags.is_empty() {
+                details = format!("{tags}. {details}");
+            }
+            ui.add(Label::new(RichText::new(&details).small().weak()).truncate())
+                .on_hover_text(details);
         });
         let buttons = Rect::from_min_max(
             pos2(rect.right() - 74.0, picture.bottom() + 6.0),
@@ -359,6 +457,9 @@ impl Cards {
                     if ui.button("Trim").clicked() {
                         app.go = Some(Go::Trim(file.path.clone()));
                     }
+                    if ui.button("Tags").clicked() {
+                        self.tags.choose(library, vec![file.clone()]);
+                    }
                     if ui.button("Show in folder").clicked() {
                         let _ = show_in_folder(&file.path);
                     }
@@ -375,6 +476,7 @@ impl Cards {
 
     /// Asks what is still open. Call once per frame.
     pub fn questions(&mut self, ui: &Ui, app: &mut App<'_>, library: &mut Library) {
+        self.tags.questions(ui, library);
         let Some(mut question) = self.question.take() else {
             return;
         };
@@ -625,7 +727,8 @@ impl ClipsPage {
         }
         library.read_facts(ui.ctx());
         self.filters(ui, library);
-        if let Some(problem) = library.star_problem() {
+        cards.tags.show(ui, library);
+        if let Some(problem) = library.problem() {
             ui.colored_label(ui.visuals().error_fg_color, problem);
         }
         ui.add_space(6.0);
@@ -644,6 +747,11 @@ impl ClipsPage {
                     && self.date.has(f.modified, today)
                     && self.application.has(facts.app.as_deref())
                     && (facts.is_starred || !self.only_starred)
+                    && cards
+                        .tags
+                        .shown
+                        .as_ref()
+                        .is_none_or(|t| facts.tags.contains(t))
             })
             .cloned()
             .collect();

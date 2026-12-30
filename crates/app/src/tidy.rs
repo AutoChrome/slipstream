@@ -1,6 +1,6 @@
 //! Finds old clips that nobody seems to want, if the user asked for that.
 //!
-//! It errs on the side of keeping: a star, a new name or a place in a project
+//! It errs on the side of keeping: a star, a tag, a new name or a place in a project
 //! all mean that a clip matters to someone.
 
 use std::collections::HashSet;
@@ -80,23 +80,25 @@ fn has_own_name(name: &str) -> bool {
     name[from..].iter().zip(PATTERN).all(fits)
 }
 
-/// Whether it was made by Slipstream, and is not a favourite or an export.
+/// Whether it was made by Slipstream, and is not a favourite, tagged or an export.
 fn is_plain_clip(path: &Path) -> bool {
     let Ok(mut file) = File::open(path) else {
         return false;
     };
-    let is_starred = read_facts(&mut file).map_or(true, |f| f.is_starred);
+    let is_wanted = read_facts(&mut file).map_or(true, |f| f.is_starred || !f.tags.is_empty());
     let tracks = track_facts(&mut file).unwrap_or_default();
     let is_ours = tracks.iter().any(|t| t.is_video && t.name == "Screen");
     let is_export = tracks.iter().any(|t| t.name == "Sound");
-    is_ours && !is_export && !is_starred
+    is_ours && !is_export && !is_wanted
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use slipstream_core::Ticks;
-    use slipstream_mp4::{Clip, Sample, VideoConfig, VideoTrack, set_starred, write_clip};
+    use slipstream_mp4::{
+        Clip, Sample, VideoConfig, VideoTrack, set_starred, set_tags, write_clip,
+    };
     use slipstream_project::{Media, Picture};
 
     fn clip(folder: &Path, name: &str, days: u32) -> PathBuf {
@@ -137,6 +139,7 @@ mod tests {
         clip(&folder, "Slipstream 2026-02-02 10-20-30", 20);
         clip(&folder, "My best fight", 40);
         let starred = clip(&folder, "Slipstream 2026-01-03 10-20-30", 40);
+        let tagged = clip(&folder, "Slipstream 2026-01-06 10-20-30", 40);
         let used = clip(&folder, "Slipstream 2026-01-04 10-20-30", 40);
         // Not made here, whatever it is called.
         let other = folder.join("Holiday 2026-01-05 10-20-30.mp4");
@@ -148,6 +151,10 @@ mod tests {
         let file = file.as_mut().unwrap();
         let modified = file.metadata().unwrap().modified().unwrap();
         set_starred(file, true).unwrap();
+        file.set_modified(modified).unwrap();
+        let mut file = File::options().read(true).write(true).open(&tagged);
+        let file = file.as_mut().unwrap();
+        set_tags(file, &["Boss".into()]).unwrap();
         file.set_modified(modified).unwrap();
         let mut project = Project::new(640, 360, 30);
         let media = Media {
@@ -178,6 +185,6 @@ mod tests {
         let remove = |p: &Path| std::fs::remove_file(p).map_err(|e| e.to_string());
         assert_eq!(tidy(&folder, &projects, 30, remove), 1);
         assert!(!old.exists() && starred.exists() && used.exists() && other.exists());
-        assert_eq!(all(&folder).len(), 5);
+        assert_eq!(all(&folder).len(), 6);
     }
 }

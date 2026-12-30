@@ -356,7 +356,7 @@ impl SettingsPage {
             row(ui, "Old clips", |ui| self.old_clips(ui, controller));
             if self.draft.output.tidy_after_days.is_some() {
                 row(ui, "", |ui| {
-                    let text = "Clips with a star, a new name or a place in a project always stay, and so do exports.";
+                    let text = "Clips with a star, a tag, a new name or a place in a project always stay, and so do exports.";
                     ui.label(RichText::new(text).weak());
                 });
             }
