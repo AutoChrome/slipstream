@@ -598,7 +598,9 @@ fn library_items_are_dropped_in_and_shared() {
     field.focus();
     harness.run_steps(2);
     let field = harness.get_all_by_role(Role::PasswordInput).next().unwrap();
-    field.type_text(webhook(0).address());
+    // As if copied from Discord, with the line break that often comes along.
+    let copied = format!("{}\n", webhook(0).address());
+    harness.event(egui::Event::Paste(copied));
     harness.run_steps(2);
     click(&mut harness, "Add channel");
     settle(&mut harness, 800);

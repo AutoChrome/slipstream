@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: text copied from other programs, such as a Discord webhook URL, could not be
+  pasted, and links copied in Slipstream could not be pasted elsewhere
+
 ## 0.5.0
 
 - Choose which speakers or headphones, and which microphone, Slipstream listens to.

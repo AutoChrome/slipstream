@@ -30,7 +30,8 @@ slipstream-win = { path = "crates/win" }
 mp4-atom = "=0.18.0"
 ed25519-dalek = "3.0"
 # Without default features: `links` would add code that opens web pages.
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "glow"] }
+# Without "clipboard", nothing can be pasted from other programs.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "glow"] }
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 serde = { version = "1.0.230", features = ["derive"] }
