@@ -219,6 +219,8 @@ fn replay_clips_and_settings_work() {
     let mut closed = Closed::Dismissed;
     let mut harness = setup.harness(&mut closed, vec2(1280.0, 900.0));
     settle(&mut harness, 3_500);
+    harness.get_by_label("Live preview");
+    assert!(controller.preview(30).is_some());
 
     // Save, and see the clip listed.
     harness.get_by_label_contains("Save all").click();
@@ -265,6 +267,9 @@ fn replay_clips_and_settings_work() {
 
     // Change a setting and a shortcut, and apply them.
     click(&mut harness, "Settings");
+    let top = |label| harness.get_by_label(label).rect().top();
+    assert!(top("Updates") < top("Memory"));
+    picture(&mut harness, "settings-top.png");
     let menu = harness.get_by_role_and_label(Role::ComboBox, "Frames per second");
     menu.click();
     harness.run_steps(4);
@@ -297,7 +302,8 @@ fn replay_clips_and_settings_work() {
     replay.click();
     harness.run_steps(4);
     click(&mut harness, "Update to 9.8.7");
-    harness.get_by_label("Slipstream 9.8.7 is available");
+    let offer = harness.get_by_label("Slipstream 9.8.7 is available");
+    assert!(offer.rect().top() > 0.0);
     settle(&mut harness, 300);
     picture(&mut harness, "update.png");
     click(&mut harness, "Record");
@@ -318,10 +324,15 @@ fn replay_clips_and_settings_work() {
     updater.pretend(UpdateState::UpToDate);
     harness.run_steps(2);
 
-    // Pause and start again.
+    // Pause and start again. How far one page is scrolled is its own affair.
+    harness
+        .get_by_label("Start and stop recording")
+        .scroll_to_me();
+    harness.run_steps(8);
     let replay = harness.get_by_role_and_label(Role::Button, "Replay");
     replay.click();
     harness.run_steps(4);
+    assert!(harness.get_by_label("Pause").rect().top() > 0.0);
     click(&mut harness, "Pause");
     settle(&mut harness, 500);
     harness.get_by_label("Replay is paused");
@@ -668,6 +679,69 @@ fn library_items_are_dropped_in_and_shared() {
     click(&mut harness, "Done");
     settle(&mut harness, 200);
     assert!(controller.share_progress().is_none());
+    drop(harness);
+    controller.stop();
+}
+
+/// Nothing is sent anywhere, as only a clip would be.
+#[test]
+#[ignore = "needs a GPU"]
+fn socials_are_set_up_without_a_clip() {
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 900.0));
+    harness.run_steps(4);
+    click(&mut harness, "Socials");
+    harness.get_by_label_contains("No channels yet");
+    picture(&mut harness, "socials-first.png");
+
+    click(&mut harness, "Add a channel");
+    click(&mut harness, "Add channel");
+    harness.get_by_label_contains("That is not a webhook URL");
+    let address = |n: u32| {
+        let token = "x".repeat(40);
+        format!("https://discord.com/api/webhooks/12345678{n}/{token}")
+    };
+    let field = harness.get_by_role(Role::PasswordInput);
+    field.focus();
+    harness.run_steps(2);
+    harness
+        .get_by_role(Role::PasswordInput)
+        .type_text(&address(0));
+    harness.run_steps(2);
+    picture(&mut harness, "socials-add.png");
+    click(&mut harness, "Add channel");
+    harness.run_steps(4);
+    assert_eq!(controller.accounts().channels.len(), 1);
+    assert!(harness.query_by_label("Add channel").is_none());
+
+    controller
+        .change_accounts(|a| {
+            for (n, server, name) in [(1, "Raid team", "#clips"), (2, "Friends", "#gaming")] {
+                let webhook = slipstream_publish::discord::Webhook::parse(&address(n)).unwrap();
+                a.channels
+                    .push(crate::accounts::Channel::new(server, name, &webhook, 50));
+            }
+        })
+        .unwrap();
+    harness.run_steps(4);
+    picture(&mut harness, "socials.png");
+    click(&mut harness, "Edit #clips on Raid team");
+    click(&mut harness, "Cancel");
+    assert_eq!(controller.accounts().channels.len(), 3);
+    click(&mut harness, "Edit #clips on Raid team");
+    click(&mut harness, "Remove channel");
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Edit #clips on Raid team").is_none());
+    assert_eq!(controller.accounts().channels.len(), 2);
+
+    click(&mut harness, "Set up direct upload");
+    click(&mut harness, "Connect YouTube");
+    harness.get_by_label_contains("A client ID ends with");
+    picture(&mut harness, "socials-youtube.png");
+    click(&mut harness, "Cancel");
+    assert!(harness.query_by_label("Connect YouTube").is_none());
     drop(harness);
     controller.stop();
 }

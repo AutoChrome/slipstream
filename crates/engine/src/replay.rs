@@ -22,6 +22,7 @@ use slipstream_mp4::{AudioTrack, Clip, Mp4Error, Sample, VideoTrack, append_app_
 use slipstream_win::{adapters, now};
 
 use crate::app_log::AppLog;
+use crate::preview::{Picture, PreviewFeed};
 use crate::recording::{ActiveRecording, Outcome};
 use crate::{EngineError, StreamInfo, VideoEvent, VideoRecorder, VideoRequest};
 
@@ -114,6 +115,8 @@ pub struct SavedClip {
 pub enum Event {
     /// [`Replay::status`] has something new. Sent about once a second.
     Changed,
+    /// [`Replay::preview`] has something new.
+    Preview,
     Saved(SavedClip),
     SaveFailed(String),
     /// A recording to disk has ended. There may be a file, a problem, or both.
@@ -154,6 +157,7 @@ struct Wanted {
 pub struct Replay {
     messages: SyncSender<Message>,
     status: Arc<Mutex<Status>>,
+    preview: Arc<PreviewFeed>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -183,7 +187,10 @@ impl Replay {
                 }
             })?;
 
+        let report = Arc::clone(&on_event);
+        let preview = Arc::new(PreviewFeed::new(move || report(Event::Preview)));
         let worker = Worker {
+            preview: Arc::clone(&preview),
             ring: GopRing::new(settings.limits),
             settings,
             messages: messages.clone(),
@@ -215,12 +222,20 @@ impl Replay {
         Ok(Self {
             messages,
             status,
+            preview,
             thread: Mutex::new(Some(thread)),
         })
     }
 
     pub fn status(&self) -> Status {
         lock(&self.status).clone()
+    }
+
+    /// A small picture of what is being recorded now. `None` if nothing is, or
+    /// if there is none yet. Asking keeps new ones coming for a moment, at most
+    /// `per_second`, each with an [`Event::Preview`].
+    pub fn preview(&self, per_second: u32) -> Option<Arc<Picture>> {
+        self.preview.picture(per_second)
     }
 
     /// Applies new settings. Footage is only discarded if the picture itself
@@ -298,6 +313,7 @@ struct Job {
 }
 
 struct Worker {
+    preview: Arc<PreviewFeed>,
     settings: ReplaySettings,
     ring: GopRing,
     messages: SyncSender<Message>,
@@ -664,6 +680,7 @@ impl Worker {
                     video: self.settings.video.clone(),
                     show_cursor: self.settings.show_cursor,
                 },
+                Some(Arc::clone(&self.preview)),
                 forwarder(self.messages.clone()),
             )
         });

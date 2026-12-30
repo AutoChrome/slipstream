@@ -1,10 +1,10 @@
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
-    ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC,
@@ -181,6 +181,34 @@ impl Device {
             Some((pixels, width * 4)),
         )?;
         Ok(BgraTexture::from_raw(raw))
+    }
+
+    /// Creates an empty texture for [`crate::Shrinker`] to draw into.
+    pub(crate) fn bgra_target(&self, width: u32, height: u32) -> Result<BgraTexture> {
+        let raw = self.texture(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, None)?;
+        Ok(BgraTexture::from_raw(raw))
+    }
+
+    /// Creates a texture that can only be copied to, and read by the CPU.
+    pub(crate) fn bgra_readable(&self, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..Default::default()
+        };
+        let mut raw = None;
+        // SAFETY: `desc` and `raw` live through the call.
+        unsafe { self.raw.CreateTexture2D(&desc, None, Some(&mut raw))? };
+        raw.ok_or_else(Error::empty)
     }
 
     /// Creates a texture in the format encoders accept. `pixels` is the Y plane

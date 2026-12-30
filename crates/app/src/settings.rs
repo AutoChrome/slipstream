@@ -38,6 +38,7 @@ pub struct SettingsPage {
     key_error: Option<String>,
     picked_folder: Option<Receiver<Option<PathBuf>>>,
     app_tiles: AppTiles,
+    is_opening: bool,
 }
 
 impl SettingsPage {
@@ -49,12 +50,15 @@ impl SettingsPage {
             key_error: None,
             picked_folder: None,
             app_tiles: AppTiles::default(),
+            is_opening: false,
         }
     }
 
-    /// Follows a choice of screen made on another page.
-    pub fn set_screen(&mut self, screen: Option<String>) {
+    /// Starts at the top, where updates are. `screen` may have been chosen on
+    /// another page.
+    pub fn open(&mut self, screen: Option<String>) {
         self.draft.capture.screen = screen;
+        self.is_opening = true;
     }
 
     pub fn show(&mut self, ui: &mut Ui, controller: &Controller) {
@@ -67,13 +71,44 @@ impl SettingsPage {
                 .show(ui, |ui| self.apply_bar(ui, controller, &config));
         }
         ui.label(RichText::new("Settings").font(bold(26.0)));
-        ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| self.rows(ui, controller));
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if std::mem::take(&mut self.is_opening) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| self.rows(ui, controller));
     }
 
     fn rows(&mut self, ui: &mut Ui, controller: &Controller) {
         update_offer(ui, controller);
+        section(ui, "Updates", |ui| {
+            row(ui, "This version", |ui| {
+                ui.label(Version::current().to_string());
+                let state = controller.update_state();
+                let button = Button::new("Check now");
+                if ui.add_enabled(!state.is_busy(), button).clicked()
+                    && let Some(updater) = controller.updater()
+                {
+                    updater.check();
+                }
+                match state {
+                    UpdateState::Checking => drop(ui.label("Checking")),
+                    UpdateState::UpToDate => drop(ui.label("This is the newest version")),
+                    UpdateState::Failed(reason, None) => {
+                        let colour = ui.visuals().error_fg_color;
+                        ui.label(RichText::new(format!("Could not check: {reason}")).color(colour));
+                    }
+                    _ => {}
+                }
+            });
+            row(ui, "New versions", |ui| {
+                ui.checkbox(&mut self.draft.updates.automatic, "Check once a day")
+                    .on_hover_text(
+                        "Asks GitHub for the newest version number. Nothing about you or \
+                         your clips is sent, and nothing is installed until you say so.",
+                    );
+            });
+        });
+
         section(ui, "Replay", |ui| {
             row(ui, "Keep the last", |ui| {
                 choice(
@@ -233,35 +268,6 @@ impl SettingsPage {
             let colour = ui.visuals().error_fg_color;
             ui.label(RichText::new(error).color(colour));
         }
-
-        section(ui, "Updates", |ui| {
-            row(ui, "This version", |ui| {
-                ui.label(Version::current().to_string());
-                let state = controller.update_state();
-                let button = Button::new("Check now");
-                if ui.add_enabled(!state.is_busy(), button).clicked()
-                    && let Some(updater) = controller.updater()
-                {
-                    updater.check();
-                }
-                match state {
-                    UpdateState::Checking => drop(ui.label("Checking")),
-                    UpdateState::UpToDate => drop(ui.label("This is the newest version")),
-                    UpdateState::Failed(reason, None) => {
-                        let colour = ui.visuals().error_fg_color;
-                        ui.label(RichText::new(format!("Could not check: {reason}")).color(colour));
-                    }
-                    _ => {}
-                }
-            });
-            row(ui, "New versions", |ui| {
-                ui.checkbox(&mut self.draft.updates.automatic, "Check once a day")
-                    .on_hover_text(
-                        "Asks GitHub for the newest version number. Nothing about you or \
-                         your clips is sent, and nothing is installed until you say so.",
-                    );
-            });
-        });
         ui.add_space(20.0);
     }
 

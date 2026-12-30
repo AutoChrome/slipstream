@@ -12,6 +12,7 @@ pub enum Icon {
     Replay,
     Clips,
     Editor,
+    Socials,
     Settings,
     Record,
     Stop,
@@ -82,6 +83,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
             frame(3.0, 4.5, 14.0, 10.0);
             frame(8.0, 14.0, 21.0, 19.5);
             line(&[(18.0, 2.5), (18.0, 11.0)]);
+        }
+        Icon::Socials => {
+            // Lines between the circles, not into them.
+            line(&[(8.7, 10.5), (15.0, 7.2)]);
+            line(&[(8.7, 13.5), (15.0, 16.8)]);
+            for (x, y) in [(6.0, 12.0), (17.7, 5.8), (17.7, 18.2)] {
+                painter.circle_stroke(at(x, y), 2.8 * unit, stroke);
+            }
         }
         Icon::Settings => {
             for (y, x) in [(6.0, 15.5), (12.0, 8.0), (18.0, 13.0)] {

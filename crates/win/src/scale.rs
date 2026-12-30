@@ -56,12 +56,14 @@ pub fn fit_inside(source: (u32, u32), target: (u32, u32)) -> Rect {
     }
 }
 
-/// Scales BGRA images and converts them to NV12 in one GPU operation.
+/// Scales images and converts their colours in one GPU operation: from BGRA to
+/// NV12 for encoding, or back for showing them.
 #[derive(Debug)]
 pub struct Scaler {
     device: ID3D11VideoDevice,
     context: ID3D11VideoContext1,
     output: (u32, u32),
+    makes_bgra: bool,
     /// Rebuilt when the source size changes.
     processor: Option<Processor>,
 }
@@ -81,7 +83,16 @@ impl Scaler {
             device: device.raw().cast()?,
             context: context.cast()?,
             output: (width, height),
+            makes_bgra: false,
             processor: None,
+        })
+    }
+
+    /// For [`Self::shrink`].
+    pub(crate) fn to_bgra(device: &Device, width: u32, height: u32) -> Result<Self> {
+        Ok(Self {
+            makes_bgra: true,
+            ..Self::new(device, width, height)?
         })
     }
 
@@ -96,10 +107,39 @@ impl Scaler {
         content: (u32, u32),
         target: &Nv12Texture,
     ) -> Result<()> {
-        assert_eq!(target.size(), self.output);
+        assert!(target.size() == self.output && !self.makes_bgra);
         let texture = source.size();
         // Capture textures can be briefly larger or smaller than the content.
         let content = (content.0.clamp(1, texture.0), content.1.clamp(1, texture.1));
+        let to = fit_inside(content, self.output);
+        self.draw(source.raw(), texture, content, target.raw(), to)
+    }
+
+    /// Draws the whole of `source` over the whole of `target`.
+    ///
+    /// # Panics
+    /// If `target` is not the size this scaler was created for.
+    pub(crate) fn shrink(&mut self, source: &Nv12Texture, target: &BgraTexture) -> Result<()> {
+        assert!(target.size() == self.output && self.makes_bgra);
+        let to = Rect {
+            x: 0,
+            y: 0,
+            width: self.output.0,
+            height: self.output.1,
+        };
+        self.draw(source.raw(), source.size(), source.size(), target.raw(), to)
+    }
+
+    /// `content` lies inside `texture`, the size of `source`, and `to` inside
+    /// `target`.
+    fn draw(
+        &mut self,
+        source: &ID3D11Texture2D,
+        texture: (u32, u32),
+        content: (u32, u32),
+        target: &ID3D11Texture2D,
+        to: Rect,
+    ) -> Result<()> {
         if self.processor.as_ref().is_none_or(|p| p.source != texture) {
             self.processor = None;
             self.processor = Some(self.create_processor(texture)?);
@@ -121,20 +161,20 @@ impl Scaler {
             height: content.1,
         }
         .into();
-        let to: RECT = fit_inside(content, self.output).into();
+        let to: RECT = to.into();
         let (mut input, mut output) = (None, None);
         // SAFETY: the textures and processor belong to one device, all pointers
         // are to live locals, and both rectangles lie inside their textures. The
         // view is moved out of `stream` afterwards, so its reference is released.
         unsafe {
             self.device.CreateVideoProcessorInputView(
-                source.raw(),
+                source,
                 &processor.enumerator,
                 &input_desc,
                 Some(&mut input),
             )?;
             self.device.CreateVideoProcessorOutputView(
-                target.raw(),
+                target,
                 &processor.enumerator,
                 &output_desc,
                 Some(&mut output),
@@ -194,9 +234,19 @@ impl Scaler {
             c.VideoProcessorSetStreamFrameFormat(&raw, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
             // Otherwise drivers may "enhance" the picture.
             c.VideoProcessorSetStreamAutoProcessingMode(&raw, 0, false);
-            c.VideoProcessorSetStreamColorSpace1(&raw, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-            c.VideoProcessorSetOutputColorSpace1(&raw, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
-            c.VideoProcessorSetOutputBackgroundColor(&raw, true, &black);
+            let (bgra, nv12) = (
+                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+            );
+            let (from, to) = match self.makes_bgra {
+                true => (nv12, bgra),
+                false => (bgra, nv12),
+            };
+            c.VideoProcessorSetStreamColorSpace1(&raw, 0, from);
+            c.VideoProcessorSetOutputColorSpace1(&raw, to);
+            if !self.makes_bgra {
+                c.VideoProcessorSetOutputBackgroundColor(&raw, true, &black);
+            }
             Ok(Processor {
                 source,
                 enumerator,

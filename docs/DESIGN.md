@@ -109,6 +109,11 @@ quality, format or pointer) empties the buffer, as one file cannot hold two kind
   the buffer holds up to one GOP extra.
 - The RAM limit takes priority over time. `is_byte_limited` reports when it is
   shortening the buffer, and the user must be told.
+- The live preview is made on the video thread from the image that was encoded last. The
+  GPU shrinks it to at most 960 × 360, and it is read only once it is ready, so nothing
+  waits for it. The window asks for every picture (30 per second, or 10 while another
+  program is in front). Nothing is made 1.5 s after it last asked, such as when it shows
+  another page or is closed. Pictures are never written to disk.
 - A snapshot shares packets by reference. Capture continues while it is written,
   and RAM is freed as each packet reaches the file.
 

@@ -11,7 +11,7 @@ use std::time::Duration;
 use slipstream_capture::{CaptureError, Frame, FrameSource};
 use slipstream_core::config::Codec;
 use slipstream_core::{Packet, Ticks};
-use slipstream_engine::{Pipeline, PipelineSettings, Stats, VideoEvent, Waker};
+use slipstream_engine::{Pipeline, PipelineSettings, PreviewFeed, Stats, VideoEvent, Waker};
 use slipstream_win::{BgraTexture, Device, MediaRuntime, adapters, now};
 
 struct Generated {
@@ -60,6 +60,21 @@ fn run(
     active: f64,
     total: f64,
 ) -> Run {
+    run_shown(source, out, hz, fps, codec, active, total, None)
+}
+
+/// The same, while somebody may be watching.
+#[expect(clippy::too_many_arguments)]
+fn run_shown(
+    source: (u32, u32),
+    out: (u32, u32),
+    hz: u32,
+    fps: u32,
+    codec: Codec,
+    active: f64,
+    total: f64,
+    feed: Option<Arc<PreviewFeed>>,
+) -> Run {
     let _runtime = MediaRuntime::new().unwrap();
     let device = Device::new(&adapters().unwrap()[0]).unwrap();
     let textures = (0..4u8)
@@ -92,6 +107,10 @@ fn run(
         Arc::clone(&stats),
     )
     .unwrap();
+    let pipeline = match feed {
+        Some(feed) => pipeline.with_preview(&device, feed),
+        None => pipeline,
+    };
 
     let done = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&done);
@@ -199,4 +218,56 @@ fn a_static_screen_stays_cheap_but_keeps_keyframes_coming() {
         r.get(|s| &s.skipped),
     );
     assert_eq!(captured, encoded + skipped);
+}
+
+#[test]
+#[ignore = "needs a hardware encoder"]
+fn a_preview_does_not_disturb_the_recording() {
+    let shown = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counter = Arc::clone(&shown);
+    let feed = Arc::new(PreviewFeed::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }));
+    // Nobody is watching.
+    let args = ((2560, 1440), (1920, 1080), 165, 165, Codec::H264);
+    let go = |total| {
+        let feed = Some(Arc::clone(&feed));
+        run_shown(args.0, args.1, args.2, args.3, args.4, 3.0, total, feed)
+    };
+    let alone = go(3.0);
+    assert_eq!(shown.load(Ordering::Relaxed), 0, "nobody asked");
+
+    let watched = Arc::new(AtomicBool::new(true));
+    let watcher = {
+        let (feed, watched) = (Arc::clone(&feed), Arc::clone(&watched));
+        std::thread::spawn(move || {
+            let mut size = None;
+            while watched.load(Ordering::Relaxed) {
+                if let Some(picture) = feed.picture(30) {
+                    size = Some((picture.width, picture.height));
+                    let bytes = picture.width * picture.height * 4;
+                    assert_eq!(picture.pixels.len() as u32, bytes);
+                    assert!(picture.pixels.iter().any(|c| *c > 60));
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            size
+        })
+    };
+    // Nothing changes in the last second, so there is nothing new to show.
+    let both = go(4.0);
+    watched.store(false, Ordering::Relaxed);
+    assert_eq!(watcher.join().unwrap(), Some((640, 360)));
+    let count = shown.load(Ordering::Relaxed);
+    println!("{count} pictures in 3 s");
+    assert!((60..=95).contains(&count), "{count}");
+    // Gone with the recording.
+    assert!(feed.picture(30).is_none());
+    let lost = |run: &Run| run.get(|s| &s.dropped);
+    println!(
+        "dropped {} alone, {} while watched",
+        lost(&alone),
+        lost(&both)
+    );
+    assert!(lost(&both) <= lost(&alone) + 3);
 }

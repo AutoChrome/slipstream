@@ -4,11 +4,13 @@
 mod app_log;
 pub mod pacer;
 mod pipeline;
+mod preview;
 mod recording;
 mod replay;
 mod video;
 
 pub use pipeline::{Pipeline, PipelineSettings, Stats, StreamInfo, VideoEvent, Waker};
+pub use preview::{Picture, PreviewFeed};
 pub use replay::{
     Event, RecordingStatus, Replay, ReplaySettings, SavedClip, Source, State, Status,
     clip_from_snapshot,

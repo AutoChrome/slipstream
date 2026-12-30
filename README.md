@@ -10,7 +10,7 @@ button for it.
 
 ## Sharing
 
-The Share button on a clip, or after an export, offers:
+Set up your accounts on the Socials page. The Share button on a clip, or after an export, offers:
 
 - **Discord:** posts to one or more channels, on any of your servers, through webhooks
   that you create there. Clips over a server's size limit are posted as a smaller copy.

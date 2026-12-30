@@ -18,12 +18,15 @@ use slipstream_win::{Device, Nv12Texture, Scaler, now};
 
 use crate::EngineError;
 use crate::pacer::Pacer;
+use crate::preview::{PreviewFeed, Previewer};
 
 /// Time between keyframes, which is also the smallest unit the buffer drops.
 const KEYFRAME_INTERVAL: Ticks = Ticks::from_secs(1);
 /// How often the last image is repeated while nothing on screen changes. This
 /// keeps keyframes coming, so the buffer can still drop old footage.
 const REPEAT_INTERVAL: Ticks = Ticks::from_millis(500);
+/// How soon to look again for a preview picture that the GPU is working on.
+const PREVIEW_WAIT: Duration = Duration::from_millis(4);
 /// Scaled frames waiting for or inside the encoder.
 const POOL_SIZE: usize = 8;
 
@@ -103,6 +106,9 @@ pub struct Pipeline<S> {
     queued: VecDeque<(usize, Ticks)>,
     /// Pool index of the last encoded image, for repeats.
     last: Option<usize>,
+    /// When that image was captured.
+    last_time: Ticks,
+    previewer: Option<Previewer>,
     last_pts: Ticks,
     last_keyframe: Option<Ticks>,
     interval: Ticks,
@@ -165,10 +171,19 @@ impl<S: FrameSource> Pipeline<S> {
             pending: None,
             queued: VecDeque::new(),
             last: None,
+            last_time: Ticks::ZERO,
+            previewer: None,
             last_pts: Ticks(i64::MIN),
             last_keyframe: None,
             interval: Ticks::from_units(1, fps),
         })
+    }
+
+    /// Also makes small pictures for `feed`, whenever they are wanted.
+    pub fn with_preview(mut self, device: &Device, feed: Arc<PreviewFeed>) -> Self {
+        let size = (self.output.settings.width, self.output.settings.height);
+        self.previewer = Some(Previewer::new(device, feed, size));
+        self
     }
 
     /// Runs until `stop` returns true or the source ends, then finishes the
@@ -185,6 +200,7 @@ impl<S: FrameSource> Pipeline<S> {
             self.scale_pending()?;
             self.submit_queued()?;
             self.repeat_if_static()?;
+            self.update_preview();
             // Both outcomes mean "look again": woken, or timed out.
             let _ = self.woken.recv_timeout(self.next_deadline());
         }
@@ -301,6 +317,7 @@ impl<S: FrameSource> Pipeline<S> {
             && let Some((slot, time)) = self.queued.pop_front()
         {
             self.submit(slot, time)?;
+            self.last_time = time;
             count(&self.stats.encoded);
         }
         Ok(())
@@ -327,6 +344,13 @@ impl<S: FrameSource> Pipeline<S> {
         self.submit(slot, time)?;
         count(&self.stats.repeated);
         Ok(())
+    }
+
+    fn update_preview(&mut self) {
+        // The last image is not drawn over until there is a newer one.
+        if let (Some(previewer), Some(slot)) = (&mut self.previewer, self.last) {
+            previewer.update(&self.pool[slot], self.last_time);
+        }
     }
 
     fn free_slot(&self) -> Option<usize> {
@@ -362,7 +386,12 @@ impl<S: FrameSource> Pipeline<S> {
             (None, Some(_)) => self.last_pts + REPEAT_INTERVAL - now(),
             (None, None) => REPEAT_INTERVAL,
         };
-        Duration::from_nanos(wait.0.clamp(Ticks::from_millis(1).0, REPEAT_INTERVAL.0) as u64 * 100)
+        let wait = wait.0.clamp(Ticks::from_millis(1).0, REPEAT_INTERVAL.0);
+        let wait = Duration::from_nanos(wait as u64 * 100);
+        match &self.previewer {
+            Some(previewer) if previewer.is_busy() => wait.min(PREVIEW_WAIT),
+            _ => wait,
+        }
     }
 }
 

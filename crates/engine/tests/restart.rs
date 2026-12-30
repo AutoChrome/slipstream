@@ -31,7 +31,7 @@ fn recording_can_start_again_and_again() {
             },
             show_cursor: true,
         };
-        let recorder = VideoRecorder::start(request, move |event| {
+        let recorder = VideoRecorder::start(request, None, move |event| {
             if matches!(event, VideoEvent::Packet(_)) {
                 counter.fetch_add(1, Ordering::Relaxed);
             }

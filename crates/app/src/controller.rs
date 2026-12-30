@@ -10,7 +10,7 @@ use slipstream_core::Ticks;
 use slipstream_core::config::{AppMode, Config, ConfigError, RamPlan};
 use slipstream_core::hotkey::Hotkey;
 use slipstream_editor::{Export, ExportSettings, Progress};
-use slipstream_engine::{Event, Replay, ReplaySettings, SavedClip, Source, State, Status};
+use slipstream_engine::{Event, Picture, Replay, ReplaySettings, SavedClip, Source, State, Status};
 use slipstream_project::Project;
 use slipstream_shell::{
     Action, Bindings, Clock, PowerSource, Shell, TrayState, local_time, power_source, total_ram,
@@ -197,6 +197,7 @@ impl Controller {
                     self.save(time, Some(seconds));
                 }
                 Input::Replay(Event::Changed) => self.status_changed(),
+                Input::Replay(Event::Preview) => self.repaint(),
                 Input::Replay(Event::Saved(clip)) => {
                     let text = format!(
                         "The last {} are in {}",
@@ -309,6 +310,11 @@ impl Controller {
 
     pub fn status(&self) -> Status {
         self.0.replay.status()
+    }
+
+    /// See [`Replay::preview`].
+    pub fn preview(&self, per_second: u32) -> Option<Arc<Picture>> {
+        self.0.replay.preview(per_second)
     }
 
     pub fn config(&self) -> Config {

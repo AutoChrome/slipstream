@@ -11,6 +11,7 @@ use slipstream_win::adapters;
 
 use crate::clips::{Cards, Library, none_yet};
 use crate::controller::{Controller, Notice};
+use crate::preview::Preview;
 use crate::theme::{PALE_BLUE, WHITE, YELLOW, bold, regular};
 use crate::widgets::{describe_menu, on_blue, shorten, sign, style_for_blue};
 use crate::window::{App, Go, Page};
@@ -30,6 +31,7 @@ pub struct ReplayPage {
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
     sources_read: Instant,
+    preview: Preview,
 }
 
 impl ReplayPage {
@@ -39,6 +41,7 @@ impl ReplayPage {
             screens: screens(),
             windows: vec![],
             sources_read: Instant::now(),
+            preview: Preview::default(),
         }
     }
 
@@ -113,7 +116,9 @@ impl ReplayPage {
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        self.preview.show(ui, controller, &status);
+        ui.add_space(8.0);
         strip::show(ui, &status, config.buffer.seconds, &mut self.selected);
         ui.add_space(8.0);
 

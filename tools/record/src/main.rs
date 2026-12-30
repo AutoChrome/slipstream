@@ -87,6 +87,7 @@ fn main() -> Result<(), AnyError> {
             video: config.video.clone(),
             show_cursor,
         },
+        None,
         move |e| {
             let _ = sender.send(e);
         },

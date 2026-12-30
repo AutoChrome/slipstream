@@ -7,21 +7,21 @@ use eframe::egui::{
     Align, Grid, Label, Layout, ProgressBar, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
 use slipstream_editor::{Plan, plan};
-use slipstream_publish::discord::{LIMITS_MB, MOST_CHARS, Webhook};
-use slipstream_publish::youtube::{
-    Audience, Details, MOST_DESCRIPTION, MOST_TITLE, disconnect, is_client_id,
-};
+use slipstream_publish::discord::MOST_CHARS;
+use slipstream_publish::youtube::{Audience, Details, MOST_DESCRIPTION, MOST_TITLE};
 use slipstream_shell::show_in_folder;
 
-use crate::accounts::{Accounts, Channel, MOST_CHANNELS};
+use crate::accounts::{Accounts, Channel};
 use crate::controller::Controller;
 use crate::format;
 use crate::sharing::{Delivery, Outcome, Progress, Site, Target, Task, page};
+use crate::socials::{
+    ChannelDone, ChannelForm, YouTubeDone, YouTubeForm, by_server, disconnect_button, edit_button,
+    explain, forget_youtube,
+};
 use crate::theme::bold;
 use crate::widgets::{choice, main_button, modal, row};
 use crate::window::App;
-
-const GOOGLE_CONSOLE: &str = "https://console.cloud.google.com/apis/library/youtube.googleapis.com";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -41,45 +41,11 @@ pub struct ShareDialog {
     /// While adding or changing a Discord channel.
     form: Option<ChannelForm>,
     details: Details,
-    client_id: String,
-    client_secret: String,
-    is_connecting: bool,
+    /// While setting up YouTube.
+    connecting: Option<YouTubeForm>,
     /// What Discord needs, for every limit in MiB.
     plans: HashMap<u32, Result<Plan, String>>,
     problem: Option<String>,
-}
-
-struct ChannelForm {
-    /// The address of the channel being changed.
-    old: Option<String>,
-    address: String,
-    server: String,
-    name: String,
-    limit_mb: u32,
-}
-
-impl Default for ChannelForm {
-    fn default() -> Self {
-        Self {
-            old: None,
-            address: String::new(),
-            server: String::new(),
-            name: String::new(),
-            limit_mb: LIMITS_MB[0],
-        }
-    }
-}
-
-impl ChannelForm {
-    fn of(channel: &Channel) -> Self {
-        Self {
-            old: Some(channel.address().into()),
-            address: String::new(),
-            server: channel.server.clone(),
-            name: channel.name.clone(),
-            limit_mb: channel.limit_mb,
-        }
-    }
 }
 
 impl ShareDialog {
@@ -98,9 +64,7 @@ impl ShareDialog {
             ticked: None,
             is_retry: false,
             form: None,
-            client_id: String::new(),
-            client_secret: String::new(),
-            is_connecting: false,
+            connecting: None,
             plans: HashMap::new(),
             problem: None,
         }
@@ -183,126 +147,20 @@ impl ShareDialog {
 
     /// For a new channel, or for changing one.
     fn channel_form(&mut self, ui: &mut Ui, controller: &Controller, channels: &[Channel]) -> bool {
-        let mut form = self.form.take().unwrap_or_default();
-        let old = form.old.clone();
-        if old.is_none() {
-            explain(
-                ui,
-                "Slipstream posts to a channel through a webhook. In Discord, open the channel's settings, then Integrations, Webhooks, New Webhook, and press Copy Webhook URL. You need permission to manage webhooks on that server.",
-            );
-        }
-        Grid::new("channel")
-            .num_columns(2)
-            .spacing([20.0, 8.0])
-            .show(ui, |ui| {
-                if old.is_none() {
-                    row(ui, "Webhook URL", |ui| {
-                        // Whoever sees it could post, so it is not shown.
-                        let edit = TextEdit::singleline(&mut form.address).password(true);
-                        ui.add(edit.desired_width(340.0));
-                    });
-                }
-                row(ui, "Server", |ui| {
-                    let edit = TextEdit::singleline(&mut form.server).char_limit(40);
-                    ui.add(edit.hint_text("Such as Raid team").desired_width(340.0));
-                });
-                row(ui, "Channel", |ui| {
-                    let edit = TextEdit::singleline(&mut form.name).char_limit(40);
-                    ui.add(edit.hint_text("Such as #clips").desired_width(340.0));
-                });
-                row(ui, "Largest file", |ui| {
-                    choice(
-                        ui,
-                        "Largest file",
-                        &mut form.limit_mb,
-                        &LIMITS_MB,
-                        |mb| match mb {
-                            20 => "20 MB, any server".into(),
-                            50 => "50 MB, boosted to level 2".into(),
-                            mb => format!("{mb} MB, boosted to level 3"),
-                        },
-                    );
-                });
-            });
-        if old.is_none() {
-            explain(
-                ui,
-                "The URL is stored encrypted on this PC, and only sent to Discord. The names are for you, so call them what you like.",
-            );
-        }
-        let mut stays = true;
-        let mut is_done = false;
-        ui.horizontal(|ui| {
-            let text = if old.is_some() { "Save" } else { "Add channel" };
-            if main_button(ui, text).clicked() {
-                self.problem = self.store(controller, channels, &form).err();
-                is_done = self.problem.is_none();
-            }
-            if channels.is_empty() {
-                stays = !ui.button("Cancel").clicked();
-            } else if ui.button("Back").clicked() {
-                self.problem = None;
-                is_done = true;
-            }
-            if let Some(address) = &old
-                && ui.button("Remove channel").clicked()
-            {
-                let removed =
-                    controller.change_accounts(|a| a.channels.retain(|c| c.address() != address));
-                self.ticked(channels).retain(|t| t != address);
-                self.problem = removed.err();
-                is_done = true;
-            }
-        });
-        if !is_done {
-            self.form = Some(form);
-        }
-        stays
-    }
-
-    fn store(
-        &mut self,
-        controller: &Controller,
-        channels: &[Channel],
-        form: &ChannelForm,
-    ) -> Result<(), String> {
-        let address = form.old.as_ref().unwrap_or(&form.address);
-        let webhook = Webhook::parse(address)
-            .ok_or("That is not a webhook URL. It starts with https://discord.com/api/webhooks/")?;
-        let known = channels.iter().find(|c| c.address() == webhook.address());
-        if form.old.is_none() {
-            if let Some(known) = known {
-                return Err(format!(
-                    "You have that one already, as {}.",
-                    known.full_name()
-                ));
-            }
-            if channels.len() >= MOST_CHANNELS {
-                return Err(format!(
-                    "There is room for {MOST_CHANNELS} channels. Remove one first."
-                ));
-            }
-        }
-        let name = match form.name.trim() {
-            "" => format!("Channel {}", channels.len() + 1),
-            name => name.into(),
+        let is_first = channels.is_empty();
+        let leave = if is_first { "Cancel" } else { "Back" };
+        let form = self.form.get_or_insert_default();
+        let Some(done) = form.show(ui, controller, channels, leave) else {
+            return true;
         };
-        let mut channel = Channel::new(&form.server, &name, &webhook, form.limit_mb);
-        if let Some(known) = known {
-            channel.is_ticked = known.is_ticked;
-        } else {
-            self.ticked(channels).push(webhook.address().into());
+        self.form = None;
+        match done {
+            ChannelDone::Added(address) => self.ticked(channels).push(address),
+            ChannelDone::Removed(address) => self.ticked(channels).retain(|t| *t != address),
+            ChannelDone::Changed => {}
+            ChannelDone::Left => return !is_first,
         }
-        controller.change_accounts(|a| {
-            match a
-                .channels
-                .iter_mut()
-                .find(|c| c.address() == channel.address())
-            {
-                Some(old) => *old = channel,
-                None => a.channels.push(channel),
-            }
-        })
+        true
     }
 
     /// Addresses of the channels to post to. At first those of last time.
@@ -356,12 +214,7 @@ impl ShareDialog {
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(12.0);
-                                let edit = ui.button("Edit");
-                                edit.widget_info(|| {
-                                    let text = format!("Edit {}", channel.full_name());
-                                    WidgetInfo::labeled(Role::Button, true, text)
-                                });
-                                if edit.clicked() {
+                                if edit_button(ui, channel) {
                                     self.form = Some(ChannelForm::of(channel));
                                 }
                                 ui.label(RichText::new(format!("{} MB", channel.limit_mb)).weak());
@@ -465,7 +318,7 @@ impl ShareDialog {
 
     fn youtube(&mut self, ui: &mut Ui, controller: &Controller, accounts: &Accounts) -> bool {
         let Some(account) = &accounts.youtube else {
-            if self.is_connecting {
+            if self.connecting.is_some() {
                 return self.connect(ui, controller);
             }
             explain(
@@ -479,7 +332,9 @@ impl ShareDialog {
                 ui,
                 "Slipstream can also upload by itself. That takes a one-time setup with Google.",
             );
-            self.is_connecting = ui.button("Set up direct upload").clicked();
+            if ui.button("Set up direct upload").clicked() {
+                self.connecting = Some(YouTubeForm::default());
+            }
             return stays;
         };
         Grid::new("youtube")
@@ -518,14 +373,8 @@ impl ShareDialog {
                 self.start(controller, task);
             }
             let stays = !ui.button("Cancel").clicked();
-            if ui
-                .button("Disconnect account")
-                .on_hover_text("Forgets the account, and tells Google to end the access")
-                .clicked()
-            {
-                self.problem = controller.change_accounts(|a| a.youtube = None).err();
-                let account = account.clone();
-                std::thread::spawn(move || disconnect(&account));
+            if disconnect_button(ui) {
+                self.problem = forget_youtube(controller, account).err();
             }
             stays
         })
@@ -533,55 +382,12 @@ impl ShareDialog {
     }
 
     fn connect(&mut self, ui: &mut Ui, controller: &Controller) -> bool {
-        explain(
-            ui,
-            "Google wants every program that uploads to be registered. You do that once, for yourself, in the Google Cloud console:",
-        );
-        for step in [
-            "1. Create a project and turn on the YouTube Data API v3.",
-            "2. Set up the consent screen for external users, and add your own Google account as a test user.",
-            "3. Under Credentials, create an OAuth client ID of the type Desktop app, and copy its ID and secret to here.",
-        ] {
-            ui.add(Label::new(step).wrap());
+        match self.connecting.as_mut().and_then(|f| f.show(ui, "Back")) {
+            Some(YouTubeDone::Connect(task)) => self.start(controller, task),
+            Some(YouTubeDone::Left) => self.connecting = None,
+            None => {}
         }
-        if ui.button("Open the Google Cloud console").clicked() {
-            let _ = page(GOOGLE_CONSOLE);
-        }
-        Grid::new("client")
-            .num_columns(2)
-            .spacing([20.0, 8.0])
-            .show(ui, |ui| {
-                row(ui, "Client ID", |ui| {
-                    let edit = TextEdit::singleline(&mut self.client_id);
-                    ui.add(edit.desired_width(340.0));
-                });
-                row(ui, "Client secret", |ui| {
-                    let edit = TextEdit::singleline(&mut self.client_secret).password(true);
-                    ui.add(edit.desired_width(340.0));
-                });
-            });
-        explain(
-            ui,
-            "Slipstream can then upload videos, but not see or change anything else. While your project is a test, Google asks you to connect again every 7 days, and YouTube may keep the videos private until it has checked the project.",
-        );
-        ui.horizontal(|ui| {
-            if main_button(ui, "Connect YouTube").clicked() {
-                let id = self.client_id.trim().to_owned();
-                if is_client_id(&id) {
-                    let task = Task::Connect {
-                        client_id: id,
-                        client_secret: self.client_secret.trim().into(),
-                    };
-                    self.start(controller, task);
-                } else {
-                    let text = "A client ID ends with .apps.googleusercontent.com";
-                    self.problem = Some(text.into());
-                }
-            }
-            self.is_connecting = !ui.button("Back").clicked();
-            true
-        })
-        .inner
+        true
     }
 
     fn progress(&mut self, ui: &mut Ui, controller: &Controller, progress: &Progress) -> bool {
@@ -603,9 +409,7 @@ impl ShareDialog {
                 .inner
             }
             Some(Ok(Outcome::Connected(_))) => {
-                self.client_id.clear();
-                self.client_secret.clear();
-                self.is_connecting = false;
+                self.connecting = None;
                 ui.heading("YouTube is connected");
                 if main_button(ui, "Go on").clicked() {
                     controller.dismiss_share();
@@ -657,7 +461,7 @@ impl ShareDialog {
                     if main_button(ui, "Back").clicked() {
                         if progress.needs_sign_in {
                             self.problem = controller.change_accounts(|a| a.youtube = None).err();
-                            self.is_connecting = true;
+                            self.connecting = Some(YouTubeForm::default());
                         }
                         controller.dismiss_share();
                     }
@@ -708,25 +512,6 @@ impl ShareDialog {
     pub fn is_for(&self, file: &Path) -> bool {
         self.file == file
     }
-}
-
-fn explain(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(text).wrap());
-    ui.add_space(4.0);
-}
-
-/// Servers in the order in which they were added, with their channels.
-fn by_server(channels: &[Channel]) -> Vec<(&str, Vec<&Channel>)> {
-    let mut servers: Vec<(&str, Vec<&Channel>)> = vec![];
-    for channel in channels {
-        match servers.iter_mut().find(|(s, _)| *s == channel.server) {
-            Some((_, channels)) => channels.push(channel),
-            None => servers.push((&channel.server, vec![channel])),
-        }
-    }
-    // Those without a server would look like part of the one before.
-    servers.sort_by_key(|(server, _)| !server.is_empty());
-    servers
 }
 
 fn describe(plan: Plan, bytes: u64) -> String {

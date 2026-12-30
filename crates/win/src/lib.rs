@@ -8,10 +8,12 @@ mod d3d;
 mod disk;
 mod runtime;
 mod scale;
+mod shrink;
 
 pub use clock::now;
 pub use d3d::{Adapter, BgraTexture, Device, MonitorId, Nv12Texture, OutputInfo, adapters};
 pub use disk::free_space;
 pub use runtime::{MediaRuntime, use_physical_pixels};
 pub use scale::{Rect, Scaler, fit_inside};
+pub use shrink::Shrinker;
 pub use windows::core::{Error, Result};

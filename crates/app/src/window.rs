@@ -19,6 +19,7 @@ use crate::icons::{self, Icon};
 use crate::replay::ReplayPage;
 use crate::settings::SettingsPage;
 use crate::share::ShareDialog;
+use crate::socials::SocialsPage;
 use crate::textures::Textures;
 use crate::theme::{DEEP_BLUE, INK, PALE_BLUE, RED, SIGN_BLUE, WHITE, YELLOW, bold, regular};
 use crate::widgets::{on_blue, sign_line, wide_button};
@@ -33,11 +34,12 @@ pub enum Closed {
     Quit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Replay,
     Clips,
     Editor,
+    Socials,
     Settings,
 }
 
@@ -101,6 +103,7 @@ pub(crate) struct Window<'a> {
     replay: ReplayPage,
     clips: ClipsPage,
     pub(crate) editor: EditorPage,
+    socials: SocialsPage,
     settings: SettingsPage,
     share: Option<ShareDialog>,
     /// Closed while its upload goes on.
@@ -131,6 +134,7 @@ impl<'a> Window<'a> {
             replay: ReplayPage::new(&config),
             clips: ClipsPage::default(),
             editor: EditorPage::new(controller.projects_folder(), controller.library_folder()),
+            socials: SocialsPage::default(),
             settings: SettingsPage::new(config),
             share: None,
             hidden_share: None,
@@ -197,12 +201,14 @@ impl Window<'_> {
             .frame(paper.inner_margin(margin))
             .show(ui, |ui| {
                 let (app, library, cards) = (&mut self.app, &mut self.library, &mut self.cards);
-                match self.page {
+                // Otherwise all pages would share one scroll position.
+                ui.push_id(self.page, |ui| match self.page {
                     Page::Replay => self.replay.show(ui, app, library, cards),
                     Page::Clips => self.clips.show(ui, app, library, cards),
                     Page::Editor => self.editor.show(ui, app, library),
+                    Page::Socials => self.socials.show(ui, app),
                     Page::Settings => self.settings.show(ui, app.controller),
-                }
+                });
                 cards.questions(ui, app, library);
                 if let Some(mut share) = self.share.take() {
                     if share.show(ui, app) {
@@ -245,7 +251,7 @@ impl Window<'_> {
         }
         if page == Page::Settings {
             let screen = self.app.controller.config().capture.screen;
-            self.settings.set_screen(screen);
+            self.settings.open(screen);
         }
         if self.page == Page::Editor && page != Page::Editor {
             self.editor.rest();
@@ -268,6 +274,7 @@ impl Window<'_> {
             (Page::Replay, Icon::Replay, "Replay"),
             (Page::Clips, Icon::Clips, "Clips"),
             (Page::Editor, Icon::Editor, "Editor"),
+            (Page::Socials, Icon::Socials, "Socials"),
             (Page::Settings, Icon::Settings, "Settings"),
         ] {
             if nav_item(ui, icon, name, self.page == page).clicked() && self.page != page {

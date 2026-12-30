@@ -9,6 +9,7 @@ use slipstream_win::{Device, MediaRuntime, adapters};
 
 use crate::EngineError;
 use crate::pipeline::{Pipeline, PipelineSettings, Stats, VideoEvent, Waker};
+use crate::preview::PreviewFeed;
 
 const MIN_SIZE: (u32, u32) = (256, 144);
 
@@ -32,6 +33,7 @@ impl VideoRecorder {
     /// `sink` is called on the video thread and must not block for long.
     pub fn start(
         request: VideoRequest,
+        preview: Option<Arc<PreviewFeed>>,
         sink: impl FnMut(VideoEvent) + Send + 'static,
     ) -> Result<Self, EngineError> {
         let stopping = Arc::new(AtomicBool::new(false));
@@ -45,7 +47,7 @@ impl VideoRecorder {
             .spawn(move || {
                 // Declared first, so it is dropped after everything that needs it.
                 let _runtime = MediaRuntime::new()?;
-                let pipeline = match open(&request, (wake, woken), counters) {
+                let pipeline = match open(&request, preview, (wake, woken), counters) {
                     Ok(p) => p,
                     Err(e) => {
                         let _ = ready.send(Err(e));
@@ -105,6 +107,7 @@ fn join(thread: JoinHandle<Result<(), EngineError>>) -> Result<(), EngineError> 
 
 fn open(
     request: &VideoRequest,
+    preview: Option<Arc<PreviewFeed>>,
     wake: (Waker, mpsc::Receiver<()>),
     stats: Arc<Stats>,
 ) -> Result<Pipeline<ScreenCapture>, EngineError> {
@@ -134,5 +137,9 @@ fn open(
         fps: video.fps,
         bitrate_kbps: video.bitrate_kbps,
     };
-    Pipeline::new(&device, capture, settings, wake, stats)
+    let pipeline = Pipeline::new(&device, capture, settings, wake, stats)?;
+    Ok(match preview {
+        Some(feed) => pipeline.with_preview(&device, feed),
+        None => pipeline,
+    })
 }

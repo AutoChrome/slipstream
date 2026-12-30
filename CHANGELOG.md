@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- A live preview of what is being recorded, above the wave bar on the Replay page
+- A Socials page to set up Discord channels and YouTube without opening a clip
+- Updates are at the top of the settings
+- Fixed: scrolling one page also scrolled the others
+
 ## 0.2.2
 
 - Fixed: if Slipstream was in front when recording started, nothing was recorded, a
