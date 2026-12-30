@@ -28,6 +28,9 @@ impl Project {
             text: None,
             fade_in: Ticks::ZERO,
             fade_out: Ticks::ZERO,
+            frozen: None,
+            steps: vec![],
+            enter: None,
             media,
         };
         self.place(clip, layer);
@@ -83,7 +86,11 @@ impl Project {
     /// Puts each sound track of a clip on an audio track, where it can be moved,
     /// cut and turned down by itself. Gives the new clips.
     pub fn separate_sound(&mut self, id: ClipId) -> Vec<ClipId> {
-        let Some(clip) = self.clip(id).filter(|c| c.track.is_none()).cloned() else {
+        let Some(clip) = self
+            .clip(id)
+            .cloned()
+            .filter(|c| c.track.is_none() && c.frozen.is_none())
+        else {
             return vec![];
         };
         let heard = clip.sounds.iter().enumerate().filter(|(_, s)| !s.muted);
@@ -96,6 +103,7 @@ impl Project {
             let mut copy = clip.clone();
             copy.id = self.new_id();
             copy.track = Some(n);
+            copy.steps.clear();
             made.push(copy.id);
             self.place(copy, layer);
             if let Some(original) = self.clip_mut(id) {
@@ -174,11 +182,12 @@ impl Project {
         if time - clip.start < SHORTEST || clip.end() - time < SHORTEST {
             return None;
         }
-        let cut = clip.source_time(time);
+        let cut = clip.position(time);
         let mut second = clip.clone();
         second.id = self.new_id();
         second.from = cut;
         second.fade_in = Ticks::ZERO;
+        second.enter = None;
         let new_id = second.id;
         let layer = self.layer_of(id)?;
         let first = self.clip_mut(id)?;
@@ -231,7 +240,7 @@ impl Project {
                 let time = next_start.map_or(time, |n| time.min(n));
                 let to = clip.from + to_source(time - clip.start, clip.speed);
                 clip.to = to
-                    .min(clip.media.length.max(shortest))
+                    .min(clip.longest().max(shortest))
                     .max(clip.from + shortest);
             }
         }
@@ -250,6 +259,9 @@ impl Project {
         let Some(clip) = self.clip_mut(id) else {
             return;
         };
+        if clip.frozen.is_some() {
+            return;
+        }
         let old_end = clip.end();
         // Never so fast that hardly anything is left.
         let fastest = (clip.to - clip.from).0 as f64 / SHORTEST.0 as f64;
@@ -279,6 +291,7 @@ impl Project {
         let mut copy = self.clip(id)?.clone();
         copy.id = self.new_id();
         copy.start = self.clip(id)?.end();
+        copy.enter = None;
         let new_id = copy.id;
         let next = self.layers[layer]
             .clips
@@ -292,6 +305,63 @@ impl Project {
             }
         }
         self.place(copy, layer);
+        Some(new_id)
+    }
+
+    /// Shows the image at `time` for `length`, after which the clip goes on.
+    pub fn freeze(&mut self, id: ClipId, time: Ticks, length: Ticks) -> Option<ClipId> {
+        let clip = self.clip(id).filter(|c| c.is_footage())?;
+        let mut still = clip.clone();
+        still.look = clip.look_at(time);
+        still.frozen = Some(
+            clip.source_time(time)
+                .min(clip.to - Ticks(1))
+                .max(clip.from),
+        );
+        (still.from, still.to) = (Ticks::ZERO, length.max(SHORTEST));
+        still.speed = 1.0;
+        still.steps.clear();
+        self.insert_at(id, time, still)
+    }
+
+    /// Plays up to `length` of the source before `time` once more, at half the
+    /// speed, after which the clip goes on.
+    pub fn replay(&mut self, id: ClipId, time: Ticks, length: Ticks) -> Option<ClipId> {
+        let clip = self.clip(id).filter(|c| c.is_footage())?;
+        let mut again = clip.clone();
+        again.to = clip.position(time).min(clip.to);
+        again.from = (again.to - length).max(clip.from);
+        again.speed = (clip.speed / 2.0).max(*SPEEDS.start());
+        if again.length() < SHORTEST {
+            return None;
+        }
+        self.insert_at(id, time, again)
+    }
+
+    /// Cuts a clip at `time` and puts another in between. Everything later on
+    /// the layer moves along.
+    fn insert_at(&mut self, id: ClipId, time: Ticks, mut new: Clip) -> Option<ClipId> {
+        let layer = self.layer_of(id)?;
+        let clip = self.clip(id)?;
+        let (start, end) = (clip.start, clip.end());
+        if !(start..=end).contains(&time) {
+            return None;
+        }
+        // Too near to an end to cut there.
+        new.start = if time - start < SHORTEST {
+            start
+        } else if end - time < SHORTEST {
+            end
+        } else {
+            self.split(id, time)?;
+            self.clip(id)?.end()
+        };
+        new.id = self.new_id();
+        (new.fade_in, new.fade_out) = (Ticks::ZERO, Ticks::ZERO);
+        new.enter = None;
+        let new_id = new.id;
+        self.shift(layer, new.start, new.length());
+        self.place(new, layer);
         Some(new_id)
     }
 
@@ -393,7 +463,7 @@ mod tests {
             for c in &layer.clips {
                 assert!(c.start >= end, "overlap in {:?}", layer.clips);
                 assert!(c.from >= Ticks::ZERO && c.from < c.to, "{c:?}");
-                assert!(c.to <= c.media.length.max(SHORTEST), "{c:?}");
+                assert!(c.to <= c.longest().max(SHORTEST), "{c:?}");
                 assert!(c.length() > Ticks::ZERO);
                 end = c.end();
             }
@@ -453,6 +523,43 @@ mod tests {
         assert_eq!(times(&p, 0)[1], (3.0, 10.0));
         p.trim(b, Edge::End, s(0.0));
         assert_eq!(p.clip(b).unwrap().length(), SHORTEST);
+        check(&p);
+    }
+
+    #[test]
+    fn time_can_stand_still_or_repeat() {
+        let mut p = Project::new(1920, 1080, 60);
+        let a = p.add(media(10), 0, s(0.0));
+        p.add(media(4), 0, s(12.0));
+        let still = p.freeze(a, s(4.0), s(2.0)).unwrap();
+        assert_eq!(
+            times(&p, 0),
+            [(0.0, 4.0), (4.0, 6.0), (6.0, 12.0), (14.0, 18.0)]
+        );
+        let clip = p.clip(still).unwrap();
+        assert_eq!(clip.source_time(s(5.0)), s(4.0));
+        assert_eq!(clip.used_sounds().count(), 0);
+        // It can be made longer, but not faster, and not frozen again.
+        p.trim(still, Edge::End, s(5.0));
+        p.set_speed(still, 2.0);
+        assert_eq!(times(&p, 0)[1], (4.0, 5.0));
+        assert_eq!(p.freeze(still, s(4.5), s(2.0)), None);
+        let half = p.split(still, s(4.5)).unwrap();
+        assert_eq!(p.clip(half).unwrap().source_time(s(4.8)), s(4.0));
+        check(&p);
+
+        let mut p = Project::new(1920, 1080, 60);
+        let a = p.add(media(10), 0, s(0.0));
+        let again = p.replay(a, s(5.0), s(3.0)).unwrap();
+        assert_eq!(times(&p, 0), [(0.0, 5.0), (5.0, 11.0), (11.0, 16.0)]);
+        let clip = p.clip(again).unwrap();
+        assert_eq!((clip.from, clip.to), (s(2.0), s(5.0)));
+        // There is less than that before it, and nothing at the very start.
+        let mut p = Project::new(1920, 1080, 60);
+        let a = p.add(media(10), 0, s(0.0));
+        assert_eq!(p.replay(a, s(0.0), s(3.0)), None);
+        p.replay(a, s(1.0), s(3.0)).unwrap();
+        assert_eq!(times(&p, 0)[1], (1.0, 3.0));
         check(&p);
     }
 
@@ -535,7 +642,7 @@ mod tests {
         /// No order of edits may ever break the timeline.
         #[test]
         fn any_edits_leave_a_valid_timeline(
-            steps in prop::collection::vec((0u8..12, 0usize..12, 0.0f64..40.0, 0usize..3), 1..60)
+            steps in prop::collection::vec((0u8..15, 0usize..12, 0.0f64..40.0, 0usize..3), 1..60)
         ) {
             let mut p = Project::new(1920, 1080, 60);
             for (kind, which, time, layer) in steps {
@@ -552,9 +659,18 @@ mod tests {
                     8 => { p.separate_sound(id); }
                     9 => { p.add_audio_track(); }
                     10 => p.remove_layer(layer),
+                    11 => { p.freeze(id, t, s(2.0)); }
+                    12 => { p.replay(id, t, s(3.0)); }
+                    13 => if let Some(clip) = p.clip_mut(id) {
+                        clip.enter = Some(crate::Transition::default());
+                        clip.animate(crate::Movement::ALL[which % 5], t, s(0.02));
+                    },
                     _ => p.remove_and_close(id),
                 }
                 check(&p);
+                for layer in &p.layers {
+                    prop_assert!(layer.shown(t).iter().all(|c| c.source >= Ticks::ZERO));
+                }
                 p.validate().unwrap();
             }
         }

@@ -2,6 +2,7 @@
 
 use slipstream_project::{ChromaKey, Look};
 use slipstream_win::{BgraTexture, Device};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, D3D_SRV_DIMENSION_TEXTURE2D, ID3DBlob, ID3DInclude,
@@ -25,6 +26,9 @@ pub struct Sprite<'a> {
     pub key: Option<ChromaKey>,
     /// On top of the look's own opacity, for fades.
     pub opacity: f32,
+    /// Only this part of the canvas is drawn on: left, top, right and bottom,
+    /// from 0 to 1.
+    pub window: [f32; 4],
 }
 
 /// The layout the shader expects.
@@ -50,6 +54,8 @@ pub struct Compositor {
     settings: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
+    /// Leaves out what is outside a window.
+    raster: ID3D11RasterizerState,
     target: BgraTexture,
     view: ID3D11RenderTargetView,
     copy: ID3D11Texture2D,
@@ -92,6 +98,14 @@ impl Compositor {
         );
         let (mut vertex, mut pixel) = (None, None);
         let (mut settings, mut sampler, mut blend) = (None, None, None);
+        let mut raster = None;
+        let rasterizing = D3D11_RASTERIZER_DESC {
+            FillMode: D3D11_FILL_SOLID,
+            CullMode: D3D11_CULL_NONE,
+            DepthClipEnable: true.into(),
+            ScissorEnable: true.into(),
+            ..Default::default()
+        };
         let mut blending = D3D11_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
             BlendEnable: true.into(),
@@ -127,6 +141,7 @@ impl Compositor {
             raw.CreateBuffer(&constants, None, Some(&mut settings))?;
             raw.CreateSamplerState(&sampling, Some(&mut sampler))?;
             raw.CreateBlendState(&blending, Some(&mut blend))?;
+            raw.CreateRasterizerState(&rasterizing, Some(&mut raster))?;
             raw.GetImmediateContext()?
         };
         let (target, view, copy) = canvas(raw, width, height)?;
@@ -138,6 +153,7 @@ impl Compositor {
             settings: made(settings)?,
             sampler: made(sampler)?,
             blend: made(blend)?,
+            raster: made(raster)?,
             target,
             view,
             copy,
@@ -201,6 +217,14 @@ impl Compositor {
             MaxDepth: 1.0,
             ..Default::default()
         };
+        let [left, top, right, bottom] = sprite.window;
+        let pixel = |part: f32, whole: u32| (part.clamp(0.0, 1.0) * whole as f32).round() as i32;
+        let window = RECT {
+            left: pixel(left, size.0),
+            top: pixel(top, size.1),
+            right: pixel(right, size.0),
+            bottom: pixel(bottom, size.1),
+        };
         // SAFETY: every object belongs to this device, `settings` has the size
         // of its buffer, and four vertices need no vertex buffer. The planes
         // are released again, so that the texture can be written to.
@@ -214,6 +238,8 @@ impl Compositor {
             c.PSSetConstantBuffers(0, Some(&[Some(self.settings.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             c.PSSetShaderResources(0, Some(&planes));
+            c.RSSetState(&self.raster);
+            c.RSSetScissorRects(Some(&[window]));
             c.RSSetViewports(Some(&[viewport]));
             c.OMSetBlendState(&self.blend, None, u32::MAX);
             c.OMSetRenderTargets(Some(&[Some(self.view.clone())]), None);

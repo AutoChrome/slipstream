@@ -30,6 +30,10 @@ use export::ExportDialog;
 
 /// Changes are written to disk this long after the last one.
 const SAVE_AFTER: Duration = Duration::from_secs(2);
+/// How long a frozen picture is shown at first.
+const FREEZE: Ticks = Ticks::from_secs(2);
+/// How much is played again, which takes twice as long.
+const REPLAY: Ticks = Ticks::from_secs(3);
 const REFRESH: Duration = Duration::from_secs(3);
 
 struct ProjectFile {
@@ -726,6 +730,37 @@ impl Open {
         });
     }
 
+    /// The footage at the marker: the selected clip, or else what is in front.
+    fn footage(&self, time: Ticks) -> Option<ClipId> {
+        let project = self.history.project();
+        let is_here = |c: &&Clip| c.is_footage() && c.start <= time && time <= c.end();
+        let selected = self.selected.and_then(|id| project.clip(id));
+        let layers = project.layers.iter().rev().filter(|l| !l.hidden);
+        let mut in_front = layers.filter_map(|l| l.clips.iter().find(is_here));
+        let found = selected.filter(is_here).or_else(|| in_front.next());
+        found.map(|c| c.id)
+    }
+
+    fn freeze(&mut self) {
+        let time = self.time();
+        self.insert(time, |p, id| p.freeze(id, time, FREEZE));
+    }
+
+    fn replay(&mut self) {
+        let time = self.time();
+        self.insert(time, |p, id| p.replay(id, time, REPLAY));
+    }
+
+    fn insert(&mut self, time: Ticks, make: impl FnOnce(&mut Project, ClipId) -> Option<ClipId>) {
+        let Some(id) = self.footage(time) else {
+            self.problem = Some("Put the marker on a video first".into());
+            return;
+        };
+        let mut made = None;
+        self.history.edit(|p| made = make(p, id));
+        self.selected = made.or(self.selected);
+    }
+
     fn change_selected(&mut self, change: impl FnOnce(&mut Project, ClipId)) {
         if let Some(id) = self.selected {
             self.history.edit(|p| change(p, id));
@@ -772,6 +807,12 @@ impl Open {
         }
         if pressed(none, Key::S) {
             self.split();
+        }
+        if pressed(none, Key::F) {
+            self.freeze();
+        }
+        if pressed(none, Key::R) {
+            self.replay();
         }
         if pressed(none, Key::T) {
             // The letter itself must not end up in the text.
@@ -831,6 +872,14 @@ impl Open {
                         if icons::button(ui, Icon::Split, "Split at the marker (S)", 32.0).clicked()
                         {
                             self.split();
+                        }
+                        let label = "Freeze the picture at the marker (F)";
+                        if icons::button(ui, Icon::Freeze, label, 32.0).clicked() {
+                            self.freeze();
+                        }
+                        let label = "Show the last 3 seconds again in slow motion (R)";
+                        if icons::button(ui, Icon::Again, label, 32.0).clicked() {
+                            self.replay();
                         }
                     });
                     ui.add_enabled_ui(self.selected.is_some(), |ui| {

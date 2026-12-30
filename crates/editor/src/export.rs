@@ -138,6 +138,8 @@ fn copy_plan(project: &Project) -> Option<(&slipstream_project::Clip, Index, Tic
         && clip.speed == 1.0
         && clip.look == Look::default()
         && clip.key.is_none()
+        && clip.frozen.is_none()
+        && clip.steps.is_empty()
         && clip.fade_in == Ticks::ZERO
         && clip.fade_out == Ticks::ZERO;
     if !is_unchanged {

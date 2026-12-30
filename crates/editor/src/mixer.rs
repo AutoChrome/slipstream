@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use slipstream_core::Ticks;
 use slipstream_media::{Frame, SAMPLE_RATE, SoundReader};
-use slipstream_project::{Clip, ClipId, Project};
+use slipstream_project::{Clip, ClipId, Layer, Project, Transition};
 
 use crate::loader::Loader;
 use crate::stretch::Stretcher;
@@ -49,9 +49,9 @@ impl Mixer {
         self.manage(project, from);
         let to = from + out.len() as i64;
         for layer in project.layers.iter().filter(|l| !l.muted) {
-            for clip in &layer.clips {
+            for (n, clip) in layer.clips.iter().enumerate() {
                 let start = clip.start.to_units(SAMPLE_RATE);
-                let end = clip.end().to_units(SAMPLE_RATE);
+                let end = (clip.end() + layer.tail(n)).to_units(SAMPLE_RATE);
                 let (first, last) = (from.max(start), to.min(end));
                 if first >= last {
                     continue;
@@ -60,7 +60,7 @@ impl Mixer {
                 for (track, sound) in clip.used_sounds() {
                     let volume = sound.volume * layer.volume;
                     if !sound.muted && volume > 0.0 {
-                        self.add(clip, track, volume, first, (start, end), part);
+                        self.add((layer, n), track, volume, first, (start, end), part);
                     }
                 }
             }
@@ -72,13 +72,14 @@ impl Mixer {
 
     fn add(
         &mut self,
-        clip: &Clip,
+        (layer, index): (&Layer, usize),
         track: usize,
         volume: f32,
         first: i64,
         (start, end): (i64, i64),
         out: &mut [Frame],
     ) {
+        let clip = &layer.clips[index];
         let key = (clip.id, clip.media.path.clone(), track);
         let voice = if self.waits {
             self.voices.get(&key)
@@ -111,11 +112,15 @@ impl Mixer {
         }
 
         let has_fade = clip.fade_in > Ticks::ZERO || clip.fade_out > Ticks::ZERO;
+        let hands_over = layer.transition(index).is_some() || layer.tail(index) > Ticks::ZERO;
         for ((n, out), sound) in (first..).zip(out).zip(&self.piece) {
             let edge = (n - start + 1).min(end - n).min(SOFT_EDGE);
             let mut level = volume * edge as f32 / SOFT_EDGE as f32;
             if has_fade {
                 level *= clip.fade(Ticks::from_units(n, SAMPLE_RATE));
+            }
+            if hands_over {
+                level *= layer.handover(index, Ticks::from_units(n, SAMPLE_RATE));
             }
             out[0] += sound[0] * level;
             out[1] += sound[1] * level;
@@ -124,7 +129,8 @@ impl Mixer {
 
     fn manage(&mut self, project: &Project, from: i64) {
         let time = Ticks::from_units(from, SAMPLE_RATE);
-        let is_near = |c: &Clip| c.start - AHEAD <= time && time < c.end() + AHEAD;
+        let is_near =
+            |c: &Clip| c.start - AHEAD <= time && time < c.end() + Transition::LONGEST.max(AHEAD);
         for clip in project.clips().filter(|c| is_near(c)) {
             for (track, _) in clip.used_sounds().filter(|(_, s)| !s.muted) {
                 let path = clip.media.path.clone();

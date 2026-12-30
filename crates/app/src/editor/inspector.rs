@@ -3,7 +3,9 @@
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{Button, Label, RichText, ScrollArea, Slider, TextEdit, Ui, emath::Numeric};
 use slipstream_core::Ticks;
-use slipstream_project::{Clip, ClipId, Crop, Look, SPEEDS, Text, VOLUMES};
+use slipstream_project::{
+    Clip, ClipId, Crop, Look, Movement, SPEEDS, Text, Transition, TransitionKind, VOLUMES,
+};
 
 use super::Open;
 use crate::icons::{self, Icon};
@@ -113,13 +115,32 @@ impl Open {
             ui.label(RichText::new("Text").heading());
             ui.add_space(4.0);
             self.text_settings(ui, id, text);
+            self.enter_settings(ui, clip);
             self.fade_settings(ui, clip);
+            self.movement_settings(ui, clip);
             self.place_settings(ui, clip);
             return;
         }
         let name = clip.media.path.file_name().unwrap_or_default();
         ui.add(Label::new(RichText::new(name.to_string_lossy()).heading()).truncate());
 
+        if clip.frozen.is_some() {
+            ui.label("A frozen picture. Drag its end on the timeline to show it for longer.");
+        } else {
+            self.speed_settings(ui, clip);
+        }
+        self.sound_settings(ui, clip);
+        self.enter_settings(ui, clip);
+        self.fade_settings(ui, clip);
+        if clip.picture().is_some() {
+            self.key_settings(ui, clip);
+            self.movement_settings(ui, clip);
+            self.look_settings(ui, clip);
+        }
+    }
+
+    fn speed_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let id = clip.id;
         ui.add_space(4.0);
         let mut speed = clip.speed;
         ui.horizontal(|ui| {
@@ -148,7 +169,10 @@ impl Open {
         if speed != clip.speed {
             self.history.adjust("speed", |p| p.set_speed(id, speed));
         }
+    }
 
+    fn sound_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let id = clip.id;
         if clip.used_sounds().next().is_some() {
             heading(ui, "Sound");
         }
@@ -174,7 +198,7 @@ impl Open {
             }
         }
 
-        let can_separate = clip.picture().is_some() && clip.sounds.iter().any(|s| !s.muted);
+        let can_separate = clip.picture().is_some() && clip.used_sounds().any(|(_, s)| !s.muted);
         if can_separate {
             let button = ui.button("Move sound to audio tracks").on_hover_text(
                 "Puts each sound on a track of its own, to cut, move and turn down separately",
@@ -183,12 +207,135 @@ impl Open {
                 self.history.edit(|p| drop(p.separate_sound(id)));
             }
         }
+    }
 
-        self.fade_settings(ui, clip);
-        if clip.picture().is_some() {
-            self.key_settings(ui, clip);
-            self.look_settings(ui, clip);
+    /// How it takes over from the clip before it.
+    fn enter_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let project = self.history.project();
+        let has_neighbour = project.layers.iter().any(|l| {
+            let place = l.clips.iter().position(|c| c.id == clip.id);
+            place.is_some_and(|n| l.neighbour(n).is_some())
+        });
+        if !has_neighbour {
+            return;
         }
+        heading(ui, "Transition from the clip before");
+        let mut kind = clip.enter.map(|t| t.kind);
+        let kinds: Vec<_> = [None]
+            .into_iter()
+            .chain(TransitionKind::ALL.map(Some))
+            .collect();
+        let has_picture = clip.picture().is_some();
+        ui.horizontal(|ui| {
+            name_column(ui, NAMES, Label::new("Kind"));
+            choice(ui, "Transition", &mut kind, &kinds, move |kind| {
+                let name = match kind {
+                    None => "None",
+                    Some(TransitionKind::Crossfade) => "Crossfade",
+                    Some(TransitionKind::Black) if has_picture => "Through black",
+                    Some(TransitionKind::Black) => "Through silence",
+                    Some(TransitionKind::Wipe) => "Wipe",
+                    Some(TransitionKind::Push) => "Push",
+                };
+                name.into()
+            });
+        });
+        let mut length = clip.enter.unwrap_or_default().length.as_secs_f64();
+        if kind.is_some() {
+            let longest = Transition::LONGEST.as_secs_f64();
+            slide(ui, "Length", &mut length, 0.1..=longest, 0.5, seconds);
+        }
+        let enter = kind.map(|kind| Transition {
+            kind,
+            length: Ticks((length * Ticks::PER_SECOND as f64).round() as i64),
+        });
+        if enter != clip.enter {
+            self.adjust("transition", clip.id, |c| c.enter = enter);
+        }
+    }
+
+    /// The marker's time, or the nearest to it that belongs to the clip.
+    fn time_in(&self, clip: &Clip) -> Ticks {
+        self.time().clamp(clip.start, clip.end())
+    }
+
+    fn frame(&self) -> Ticks {
+        Ticks::from_units(1, self.history.project().fps)
+    }
+
+    /// Places the picture at the marker, or throughout if it does not move.
+    fn set_look(&mut self, clip: &Clip, look: Look) {
+        let (time, frame) = (self.time_in(clip), self.frame());
+        self.adjust("look", clip.id, |c| c.set_look(time, look, frame));
+    }
+
+    fn movement_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let (time, frame) = (self.time_in(clip), self.frame());
+        let id = clip.id;
+        heading(ui, "Movement");
+        ui.horizontal(|ui| {
+            ui.menu_button("Ready-made", |ui| {
+                for movement in Movement::ALL {
+                    let name = match movement {
+                        Movement::SlowZoom => "Slow zoom in",
+                        Movement::Punch => "Zoom in at the marker, and back",
+                        Movement::FromLeft => "Slide in from the left",
+                        Movement::FromRight => "Slide in from the right",
+                        Movement::FromBelow => "Slide in from below",
+                    };
+                    if ui.button(name).clicked() {
+                        self.history.edit(|p| {
+                            if let Some(c) = p.clip_mut(id) {
+                                c.animate(movement, time, frame);
+                            }
+                        });
+                    }
+                }
+            });
+            let here = clip.step_at(time, frame);
+            let (text, hint) = match here {
+                None => (
+                    "Add step",
+                    "Keeps the place and size at the marker. Then move the marker, and change them.",
+                ),
+                Some(_) => ("Remove step", "Forgets the place and size at the marker"),
+            };
+            if ui.button(text).on_hover_text(hint).clicked() {
+                self.history.edit(|p| {
+                    if let Some(c) = p.clip_mut(id) {
+                        match here {
+                            None => c.add_step(time, frame),
+                            Some(n) => c.remove_step(n),
+                        }
+                    }
+                });
+            }
+        });
+        if clip.steps.is_empty() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            let far = Ticks(frame.0 / 2);
+            let before = clip.step_times().filter(|t| *t < time - far).max();
+            let after = clip.step_times().find(|t| *t > time + far);
+            for (text, to) in [("Previous", before), ("Next", after)] {
+                if ui.add_enabled(to.is_some(), Button::new(text)).clicked()
+                    && let Some(to) = to
+                {
+                    self.seek(to);
+                }
+            }
+            if ui.button("Remove all").clicked() {
+                self.history.edit(|p| {
+                    if let Some(c) = p.clip_mut(id) {
+                        c.look = c.look_at(time);
+                        c.steps.clear();
+                    }
+                });
+            }
+        });
+        let hint = "Changes to place, size and opacity now count from the marker.";
+        ui.label(RichText::new(hint).small().weak());
     }
 
     fn text_settings(&mut self, ui: &mut Ui, id: ClipId, old: &Text) {
@@ -240,8 +387,12 @@ impl Open {
 
     /// Text has no other settings of a picture.
     fn place_settings(&mut self, ui: &mut Ui, clip: &Clip) {
-        let mut look = clip.look;
+        let old = clip.look_at(self.time_in(clip));
+        let mut look = old;
         heading(ui, "Place");
+        if !clip.steps.is_empty() {
+            slide(ui, "Zoom", &mut look.scale, 0.05..=4.0, 1.0, percent);
+        }
         slide(ui, "Across", &mut look.x, -1.0..=1.0, 0.0, percent);
         slide(ui, "Down", &mut look.y, -1.0..=1.0, 0.0, percent);
         slide(ui, "Opacity", &mut look.opacity, 0.0..=1.0, 1.0, percent);
@@ -250,8 +401,8 @@ impl Open {
                 .small()
                 .weak(),
         );
-        if look != clip.look {
-            self.adjust("look", clip.id, |c| c.look = look);
+        if look != old {
+            self.set_look(clip, look);
         }
     }
 
@@ -316,7 +467,8 @@ impl Open {
     }
 
     fn look_settings(&mut self, ui: &mut Ui, clip: &Clip) {
-        let mut look = clip.look;
+        let old = clip.look_at(self.time_in(clip));
+        let mut look = old;
         heading(ui, "Picture");
         slide(ui, "Size", &mut look.scale, 0.05..=4.0, 1.0, percent);
         slide(ui, "Across", &mut look.x, -1.0..=1.0, 0.0, percent);
@@ -355,11 +507,11 @@ impl Open {
             slide(ui, name, side, 0.0..=(0.9 - other).max(0.0), 0.0, percent);
         }
         ui.add_space(4.0);
-        if clip.look != Look::default() && ui.button("Reset picture").clicked() {
+        if old != Look::default() && ui.button("Reset picture").clicked() {
             look = Look::default();
         }
-        if look != clip.look {
-            self.adjust("look", clip.id, |c| c.look = look);
+        if look != old {
+            self.set_look(clip, look);
         }
     }
 
@@ -393,6 +545,8 @@ impl Open {
             ("Space", "Play or pause"),
             ("S", "Split at the marker"),
             ("T", "Add text"),
+            ("F", "Freeze the picture"),
+            ("R", "Slow-motion replay"),
             ("B", "Go to the next bookmark"),
             ("Del", "Delete the clip"),
             ("Shift+Del", "Delete and close the gap"),

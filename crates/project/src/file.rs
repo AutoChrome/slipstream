@@ -7,7 +7,7 @@ use std::path::{Component, Path, Prefix};
 use slipstream_core::Ticks;
 use slipstream_core::output::replace_file;
 
-use crate::{Clip, MAX_LAYERS, Media, Project, SPEEDS, Text, VOLUMES};
+use crate::{Clip, MAX_LAYERS, Media, Project, SPEEDS, Text, Transition, VOLUMES};
 
 const MAX_BYTES: u64 = 16 << 20;
 const MAX_CLIPS: usize = 10_000;
@@ -171,6 +171,25 @@ fn check_clip(clip: &Clip) -> Result<(), ProjectError> {
             "a chroma key is out of range",
         ),
         (
+            clip.frozen.is_some_and(|t| t > media.length) || clip.steps.len() > Clip::MAX_STEPS,
+            "a still image or a movement is out of range",
+        ),
+        (
+            !clip.steps.is_sorted_by_key(|s| s.at)
+                || !clip.steps.iter().all(|s| {
+                    is_within(s.x, -3.0, 3.0)
+                        && is_within(s.y, -3.0, 3.0)
+                        && is_within(s.scale, 0.01, 10.0)
+                        && is_within(s.opacity, 0.0, 1.0)
+                }),
+            "a movement is out of range",
+        ),
+        (
+            clip.enter
+                .is_some_and(|t| !(Ticks::ZERO..=Transition::LONGEST).contains(&t.length)),
+            "a transition is out of range",
+        ),
+        (
             media.picture.is_some_and(|p| {
                 !(1..=16_384).contains(&p.width) || !(1..=16_384).contains(&p.height)
             }),
@@ -220,7 +239,13 @@ mod tests {
         );
         p.set_speed(id, 1.7);
         p.split(id, Ticks(33_333_333)).unwrap();
-        p.clip_mut(id).unwrap().key = Some(ChromaKey::default());
+        let clip = p.clip_mut(id).unwrap();
+        clip.key = Some(ChromaKey::default());
+        clip.animate(crate::Movement::SlowZoom, clip.start, Ticks(100_000));
+        p.freeze(id, Ticks(20_000_000), Ticks(20_000_000)).unwrap();
+        for clip in &mut p.layers[1].clips {
+            clip.enter = Some(Transition::default());
+        }
         p
     }
 

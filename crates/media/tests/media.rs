@@ -55,6 +55,7 @@ fn plain(frame: &VideoFrame) -> Sprite<'_> {
         look: Look::default(),
         key: None,
         opacity: 1.0,
+        window: [0.0, 0.0, 1.0, 1.0],
     }
 }
 
@@ -90,6 +91,7 @@ impl Bench {
             look: Look::default(),
             key: None,
             opacity: 1.0,
+            window: [0.0, 0.0, 1.0, 1.0],
         };
         let image = self.draw(&[sprite]);
         (0..8)

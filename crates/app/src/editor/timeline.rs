@@ -205,7 +205,7 @@ impl View {
                 continue;
             }
             clip_to.rect_filled(row, 0.0, field);
-            for clip in &layer.clips {
+            for (n, clip) in layer.clips.iter().enumerate() {
                 let shape = Rect::from_min_max(
                     pos2(self.x(lanes, clip.start), row.top()),
                     pos2(self.x(lanes, clip.end()), row.bottom()),
@@ -216,6 +216,10 @@ impl View {
                 let is_selected = *selected == Some(clip.id);
                 let is_off = layer.hidden && layer.muted;
                 self.paint(ui, app, &clip_to, lanes, shape, clip, is_off);
+                if let Some((_, transition)) = layer.transition(n) {
+                    let width = (transition.length.as_secs_f64() * self.scale) as f32;
+                    paint_transition(&clip_to, shape, width);
+                }
                 if is_selected {
                     let stroke = Stroke::new(3.0, YELLOW);
                     clip_to.rect_stroke(shape, 4.0, stroke, StrokeKind::Inside);
@@ -532,7 +536,22 @@ impl View {
             paint_flag(&painter, top, shape.bottom() - top.y);
         }
 
+        for time in clip.step_times() {
+            // Diamonds, whole also at the very ends.
+            let x = self
+                .x(lanes, time)
+                .clamp(shape.left() + 5.0, shape.right() - 5.0);
+            let y = title.bottom() + 9.0;
+            let corners = [(0.0, -5.0), (5.0, 0.0), (0.0, 5.0), (-5.0, 0.0)];
+            let corners = corners.map(|(dx, dy)| pos2(x + dx, y + dy)).to_vec();
+            let edge = Stroke::new(1.0, DEEP_BLUE);
+            painter.add(Shape::convex_polygon(corners, WHITE, edge));
+        }
+
         let mut text = clip.name();
+        if clip.frozen.is_some() {
+            text = format!("Frozen  {text}");
+        }
         if let Some(track) = clip.track.and_then(|n| clip.media.sounds.get(n)) {
             text = format!("{track}, {text}");
         }
@@ -579,6 +598,8 @@ impl View {
             let time = clip.from.as_secs_f64() + n as f64 * covered;
             let time = if clip.media.is_image() {
                 Ticks::ZERO
+            } else if let Some(moment) = clip.frozen {
+                moment
             } else {
                 ticks((time / grid).floor() * grid)
             };
@@ -758,6 +779,19 @@ impl View {
         let moved = f64::from(response.drag_delta().x) / f64::from(bar.width()) * all;
         self.start = (self.start + moved).clamp(0.0, (all - seen).max(0.0));
     }
+}
+
+/// Two crossing lines over the part where one clip takes over from another.
+fn paint_transition(painter: &Painter, shape: Rect, width: f32) {
+    let area = Rect::from_min_max(
+        pos2(shape.left(), shape.top() + TITLE),
+        pos2(shape.left() + width, shape.bottom()),
+    );
+    painter.rect_filled(area, 0.0, Color32::from_black_alpha(110));
+    let line = Stroke::new(1.5, WHITE);
+    painter.line_segment([area.left_top(), area.right_bottom()], line);
+    painter.line_segment([area.left_bottom(), area.right_top()], line);
+    painter.rect_stroke(area, 0.0, line, StrokeKind::Inside);
 }
 
 #[cfg(test)]

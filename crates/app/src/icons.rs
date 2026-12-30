@@ -23,6 +23,8 @@ pub enum Icon {
     ToStart,
     ToEnd,
     Undo,
+    Freeze,
+    Again,
     Redo,
     Split,
     Trim,
@@ -132,6 +134,22 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
             };
             arc(flip(14.5), 13.8, 4.8, from, to);
             line(&[(flip(14.5), 18.6), (flip(9.0), 18.6)]);
+        }
+        Icon::Freeze => {
+            // A snowflake.
+            for n in 0..6 {
+                let (dy, dx) = (TAU * n as f32 / 6.0).sin_cos();
+                let along = |far: f32, aside: f32| {
+                    (12.0 + dx * far - dy * aside, 12.0 + dy * far + dx * aside)
+                };
+                line(&[(12.0, 12.0), along(9.5, 0.0)]);
+                line(&[along(9.0, 2.6), along(6.0, 0.0), along(9.0, -2.6)]);
+            }
+        }
+        Icon::Again => {
+            arc(12.0, 12.5, 8.0, -0.17, 0.62);
+            line(&[(5.2, 3.8), (5.2, 8.6), (10.0, 8.6)]);
+            solid(&[(10.0, 8.8), (16.0, 12.5), (10.0, 16.2)]);
         }
         Icon::Split => {
             line(&[(12.0, 3.0), (12.0, 21.0)]);

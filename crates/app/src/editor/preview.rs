@@ -52,6 +52,7 @@ pub fn bare(project: &Project, id: ClipId) -> Project {
     let mut project = project.clone();
     for layer in &mut project.layers {
         layer.hidden = !layer.clips.iter().any(|c| c.id == id);
+        layer.clips.iter_mut().for_each(|c| c.enter = None);
     }
     if let Some(clip) = project.clip_mut(id) {
         clip.key = None;
@@ -64,6 +65,7 @@ pub fn bare(project: &Project, id: ClipId) -> Project {
         };
         clip.fade_in = Ticks::ZERO;
         clip.fade_out = Ticks::ZERO;
+        clip.steps.iter_mut().for_each(|s| s.opacity = 1.0);
     }
     project
 }
@@ -132,12 +134,15 @@ impl Open {
             let clip = project.clip(id);
             let time = status.as_ref().map_or(Ticks::ZERO, |s| s.time);
             if clip.is_some_and(|c| c.picture().is_some() && c.contains(time)) {
+                let frame = Ticks::from_units(1, project.fps);
                 let moved = response.drag_delta() / rect.size() * 2.0;
                 if response.dragged() && moved != egui::Vec2::ZERO {
                     self.history.adjust("place", |p| {
                         if let Some(clip) = p.clip_mut(id) {
-                            clip.look.x = (clip.look.x + moved.x).clamp(-1.0, 1.0);
-                            clip.look.y = (clip.look.y + moved.y).clamp(-1.0, 1.0);
+                            let mut look = clip.look_at(time);
+                            look.x = (look.x + moved.x).clamp(-1.0, 1.0);
+                            look.y = (look.y + moved.y).clamp(-1.0, 1.0);
+                            clip.set_look(time, look, frame);
                         }
                     });
                 }

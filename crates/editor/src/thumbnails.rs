@@ -373,6 +373,7 @@ impl Artist {
             look: Look::default(),
             key: None,
             opacity: 1.0,
+            window: [0.0, 0.0, 1.0, 1.0],
         })?;
         Ok(Some(Image {
             width,

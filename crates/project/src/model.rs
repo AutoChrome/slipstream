@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use slipstream_core::Ticks;
 
+use crate::{Step, Transition};
+
 /// Shortest clip on the timeline.
 pub const SHORTEST: Ticks = Ticks::from_millis(50);
 pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.1..=16.0;
@@ -93,6 +95,21 @@ pub struct Clip {
     pub fade_in: Ticks,
     #[serde(with = "ticks", default)]
     pub fade_out: Ticks,
+    /// This moment of the source is shown all the time, without sound. `from`
+    /// and `to` then only say for how long.
+    #[serde(
+        default,
+        with = "optional_ticks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub frozen: Option<Ticks>,
+    /// Places the picture moves between, in time order. They replace the place,
+    /// size and opacity in `look`.
+    #[serde(rename = "step", default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    /// How it takes over from the clip before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<Transition>,
 }
 
 /// Words written over the picture.
@@ -275,6 +292,10 @@ impl Media {
 }
 
 impl Clip {
+    pub const MAX_STEPS: usize = 1_000;
+    /// Of a still image.
+    pub const LONGEST_STILL: Ticks = Ticks::from_secs(3600);
+
     /// What to call it: the file's name, or the text itself.
     pub fn name(&self) -> String {
         match &self.text {
@@ -290,6 +311,11 @@ impl Clip {
         }
     }
 
+    /// Whether it plays images from a file one after the other.
+    pub fn is_footage(&self) -> bool {
+        self.picture().is_some() && !self.media.is_image() && self.frozen.is_none()
+    }
+
     /// The picture, unless only a sound track is used.
     pub fn picture(&self) -> Option<Picture> {
         self.media.picture.filter(|_| self.track.is_none())
@@ -299,7 +325,8 @@ impl Clip {
     pub fn used_sounds(&self) -> impl Iterator<Item = (usize, &Sound)> {
         let only = self.track;
         let sounds = self.sounds.iter().enumerate();
-        sounds.filter(move |(n, _)| only.is_none_or(|only| only == *n))
+        let is_still = self.frozen.is_some();
+        sounds.filter(move |(n, _)| !is_still && only.is_none_or(|only| only == *n))
     }
 
     /// How long it takes on the timeline.
@@ -317,15 +344,33 @@ impl Clip {
 
     /// The moment in the source that is shown at `time` on the timeline.
     pub fn source_time(&self, time: Ticks) -> Ticks {
+        self.frozen.unwrap_or_else(|| self.position(time))
+    }
+
+    /// The same, but it goes on while the picture is frozen.
+    pub fn position(&self, time: Ticks) -> Ticks {
         self.from + Ticks(((time - self.start).0 as f64 * self.speed).round() as i64)
+    }
+
+    /// When a position is reached on the timeline.
+    pub fn time_of(&self, position: Ticks) -> Ticks {
+        self.start + Ticks(((position - self.from).0 as f64 / self.speed).round() as i64)
+    }
+
+    /// The most that `to` can be.
+    pub fn longest(&self) -> Ticks {
+        match self.frozen {
+            Some(_) => Self::LONGEST_STILL,
+            None => self.media.length,
+        }
     }
 
     /// Where the source's bookmarks are on the timeline, if the clip shows them.
     pub fn bookmarks(&self) -> impl Iterator<Item = Ticks> {
         let shown = self.media.bookmarks.iter();
         shown
-            .filter(|t| (self.from..self.to).contains(t))
-            .map(|t| self.start + Ticks(((*t - self.from).0 as f64 / self.speed).round() as i64))
+            .filter(|t| self.frozen.is_none() && (self.from..self.to).contains(t))
+            .map(|t| self.time_of(*t))
     }
 
     /// Strength of the fades at `time`, from 0 to 1.
@@ -432,7 +477,7 @@ mod optional_ticks {
 }
 
 /// Times are stored as seconds, so that project files can be read by people.
-mod ticks {
+pub(crate) mod ticks {
     use serde::{Deserialize, Deserializer, Serializer};
     use slipstream_core::Ticks;
 

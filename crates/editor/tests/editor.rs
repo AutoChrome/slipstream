@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use slipstream_core::Ticks;
@@ -14,7 +14,7 @@ use slipstream_core::config::Codec;
 use slipstream_editor::{
     Export, ExportSettings, Mixer, Player, Size, Thumbnails, WAVE_RATE, copy_start, probe,
 };
-use slipstream_project::{ChromaKey, Look, Project, Text};
+use slipstream_project::{ChromaKey, Look, Project, Text, Transition, TransitionKind};
 use slipstream_win::MediaRuntime;
 
 fn run(program: &str, args: &str, file: &Path, more: &[&str]) -> Vec<u8> {
@@ -98,7 +98,12 @@ fn settings(dir: &Path, name: &str) -> ExportSettings {
     }
 }
 
+/// One at a time, as in the program. The GPU only has so many encoders, and
+/// refuses more than it has.
+static EXPORTING: Mutex<()> = Mutex::new(());
+
 fn export(project: &Project, settings: ExportSettings) -> PathBuf {
+    let _turn = EXPORTING.lock().unwrap_or_else(PoisonError::into_inner);
     let started = Instant::now();
     let name = settings.name.clone();
     let export = Export::start(Arc::new(project.clone()), settings, || {}).unwrap();
@@ -375,7 +380,12 @@ fn playback_keeps_time() {
         assert_eq!(player.status().time, millis(time));
         is_white()
     };
-    std::thread::sleep(Duration::from_millis(500));
+    // Opening the GPU and the file takes longer on a busy PC.
+    let opened = Instant::now();
+    while is_white().is_none() {
+        assert!(opened.elapsed() < Duration::from_secs(10), "no picture");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(settle(850), Some(false));
     assert_eq!(settle(950), Some(true));
     assert_eq!(settle(3_100), Some(false));
@@ -566,6 +576,112 @@ fn text_is_part_of_an_export() {
     };
     near(colour_at(&made, 300, 180), [250, 30, 20]);
     near(colour_at(&made, 20, 20), [32, 64, 192]);
+}
+
+/// One second into each, as [`colour_at`] looks there.
+#[test]
+#[ignore = "needs ffmpeg and a GPU"]
+fn transitions_still_pictures_and_movement_are_exported() {
+    let _runtime = MediaRuntime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let make = |name: &str, graph: &str| {
+        let path = dir.path().join(name);
+        let args = format!(
+            "-f lavfi -i {graph} -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p -colorspace bt709 -c:v libx264 -crf 8 -g 30"
+        );
+        run("ffmpeg", &args, &path, &[]);
+        probe(&path).unwrap()
+    };
+    // Red for the first half second, and blue from then on.
+    let red_blue = make(
+        "a.mp4",
+        "color=0xE02020:s=640x360:r=60:d=0.5[a];color=0x2040C0:s=640x360:r=60:d=2.5[b];[a][b]concat",
+    );
+    let green = make("b.mp4", "color=0x20C040:s=640x360:r=60:d=3");
+    let near = |found: [i32; 3], wanted: [i32; 3]| {
+        let is_near = found.iter().zip(wanted).all(|(a, b)| (a - b).abs() <= 10);
+        assert!(is_near, "found {found:?}, wanted {wanted:?}");
+    };
+    let (red, blue, middle) = ([224, 32, 32], [32, 64, 192], [32, 128, 128]);
+
+    // The second takes over from 0.5 to 1.5 s.
+    let mut project = Project::new(640, 360, 60);
+    let a = project.add(red_blue.clone(), 0, Ticks::ZERO);
+    project.trim(a, slipstream_project::Edge::End, millis(500));
+    let b = project.add(green, 0, millis(500));
+    for (kind, name, left, right) in [
+        (TransitionKind::Crossfade, "crossfade", middle, middle),
+        (TransitionKind::Wipe, "wipe", [32, 192, 64], blue),
+        (TransitionKind::Push, "push", blue, [32, 192, 64]),
+        (TransitionKind::Black, "black", [0; 3], [0; 3]),
+    ] {
+        project.clip_mut(b).unwrap().enter = Some(Transition {
+            kind,
+            length: millis(1_000),
+        });
+        let made = export(&project, settings(dir.path(), name));
+        near(colour_at(&made, 100, 180), left);
+        near(colour_at(&made, 540, 180), right);
+    }
+
+    // Still red, long after the source has changed.
+    let mut project = Project::new(640, 360, 60);
+    let a = project.add(red_blue, 0, Ticks::ZERO);
+    let normal = export(&project, settings(dir.path(), "normal"));
+    near(colour_at(&normal, 320, 180), blue);
+    project.freeze(a, millis(250), millis(2_000)).unwrap();
+    let still = export(&project, settings(dir.path(), "still"));
+    near(colour_at(&still, 320, 180), red);
+
+    // From half its size to the whole, so three quarters after one second.
+    let frame = Ticks::from_units(1, 60);
+    let still = project.layers[0].clips[1].id;
+    let clip = project.clip_mut(still).unwrap();
+    let half = Look {
+        scale: 0.5,
+        ..Look::default()
+    };
+    clip.add_step(millis(250), frame);
+    clip.set_look(millis(250), half, frame);
+    clip.set_look(millis(1_742), Look::default(), frame);
+    let moving = export(&project, settings(dir.path(), "moving"));
+    near(colour_at(&moving, 100, 180), red);
+    near(colour_at(&moving, 50, 180), [0; 3]);
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn sound_passes_from_one_clip_to_the_next() {
+    let _runtime = MediaRuntime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steady.wav");
+    run(
+        "ffmpeg",
+        "-f lavfi -i aevalsrc=0.4|0.4:s=48000:d=6 -c:a pcm_s16le",
+        &path,
+        &[],
+    );
+    let mut project = Project::new(640, 360, 60);
+    let a = project.add(probe(&path).unwrap(), 0, Ticks::ZERO);
+    let b = project.split(a, millis(2_000)).unwrap();
+    let layer = project.layer_of(b).unwrap();
+    project.clip_mut(b).unwrap().sounds[0].volume = 0.5;
+    let level = |project: &Project, time: i64| {
+        let mut out = [[0.0; 2]; 480];
+        Mixer::new(true).mix(project, millis(time).to_units(48_000), &mut out);
+        out[240][0]
+    };
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "found {a}, wanted {b}");
+    near(level(&project, 2_500), 0.2);
+    project.clip_mut(b).unwrap().enter = Some(Transition {
+        kind: TransitionKind::Crossfade,
+        length: millis(1_000),
+    });
+    assert_eq!(project.layers[layer].tail(0), millis(1_000));
+    near(level(&project, 1_900), 0.4);
+    near(level(&project, 2_495), 0.3);
+    near(level(&project, 2_995), 0.2);
+    near(level(&project, 3_500), 0.2);
 }
 
 #[test]
