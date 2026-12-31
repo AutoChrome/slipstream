@@ -68,11 +68,11 @@ impl AppTiles {
         let mut skipped = None;
         let (list, text) = match apps.mode {
             AppMode::Always => return,
-            AppMode::Only if apps.games => {
+            AppMode::Only if apps.add_games => {
                 skipped = Some(&mut apps.skipped_games);
                 (
                     &mut apps.only,
-                    "Untick a game to leave it out, and tick other apps to record them too. Recording starts when you open one, shows only its window, and pauses when you close it.",
+                    "Games are added by themselves, also those you install later. Untick a game to leave it out, and tick other apps to record them too. Recording starts when you open one, shows only its window, and pauses when you close it.",
                 )
             }
             AppMode::Only => (

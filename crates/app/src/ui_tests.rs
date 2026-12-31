@@ -1391,11 +1391,12 @@ fn installed_games_are_recorded_and_windows_can_start_it() {
     harness.get_by_label("3 found");
     // The program is not there a second time.
     assert!(harness.query_by_label("UE Shipping").is_none());
+    // On from the start, and can be turned off.
+    let adds = "Add them by themselves, and record when one starts";
+    assert!(ticked(&harness, "Space Farm") && ticked(&harness, adds));
+    click(&mut harness, adds);
     assert!(!ticked(&harness, "Space Farm"));
-    click(
-        &mut harness,
-        "Also record every game from Steam, Epic and GOG",
-    );
+    click(&mut harness, adds);
     assert!(ticked(&harness, "Space Farm"));
     click(&mut harness, "Old Dungeon");
     assert!(!ticked(&harness, "Old Dungeon"));
@@ -1406,8 +1407,18 @@ fn installed_games_are_recorded_and_windows_can_start_it() {
     let source = slipstream_engine::Source::Window(open.window);
     assert_eq!(controller.source(), source);
     let saved = Config::load(&setup.config).unwrap().apps;
-    assert!(saved.games && saved.only.is_empty());
+    assert!(saved.add_games && saved.only.is_empty());
     assert_eq!(saved.skipped_games, ["Old Dungeon"]);
+
+    // One that starts later takes over.
+    let mut later = open.clone();
+    later.name = "Later".into();
+    later.program = setup.dir.path().join("castle").join("castle.exe");
+    controller.pretend_open(vec![open.clone(), later]);
+    wait_for(&mut harness, "later game", |_| {
+        controller.followed_app().as_deref() == Some("Later")
+    });
+    controller.pretend_open(vec![open.clone()]);
 
     click(&mut harness, "Space Farm");
     click(&mut harness, "Apply changes");
@@ -1421,7 +1432,9 @@ fn installed_games_are_recorded_and_windows_can_start_it() {
     let entry = "Except for chosen apps";
     harness.get_all_by_label(entry).last().unwrap().click();
     harness.run_steps(4);
-    harness.get_by_label("Only record games from Steam, Epic and GOG");
+    let only_games = "Only record games from Steam, Epic and GOG";
+    assert!(!ticked(&harness, only_games));
+    click(&mut harness, only_games);
     assert!(!ticked(&harness, "Space Farm") && !ticked(&harness, "Old Dungeon"));
     click(&mut harness, "Old Dungeon");
     settle(&mut harness, 200);

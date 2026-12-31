@@ -112,6 +112,10 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// Speakers, headphones or a microphone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,16 +191,19 @@ impl Power {
 }
 
 /// Which applications decide whether to record.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Apps {
     pub mode: AppMode,
     /// Names, which only have to be close. See [`app_name::compare`].
     pub only: Vec<String>,
     pub except: Vec<String>,
-    /// Goes with either list. With `only`, every game of Steam, Epic and GOG
-    /// counts as well, apart from `skipped_games`. With `except`, only games
-    /// are recorded. Only written if used, as above.
+    /// Every game of Steam, Epic and GOG counts as one of `only`, also those
+    /// installed later, apart from `skipped_games`. Only written if changed,
+    /// as above.
+    #[serde(skip_serializing_if = "is_true")]
+    pub add_games: bool,
+    /// Together with `except`, only record games.
     #[serde(skip_serializing_if = "is_false")]
     pub games: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -214,6 +221,19 @@ pub enum AppMode {
     Except,
 }
 
+impl Default for Apps {
+    fn default() -> Self {
+        Self {
+            mode: AppMode::default(),
+            only: vec![],
+            except: vec![],
+            add_games: true,
+            games: false,
+            skipped_games: vec![],
+        }
+    }
+}
+
 impl Apps {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -224,6 +244,15 @@ impl Apps {
         match self.mode {
             AppMode::Always => false,
             AppMode::Only => true,
+            AppMode::Except => self.games,
+        }
+    }
+
+    /// Whether installed games are recorded without being ticked.
+    pub fn follows_games(&self) -> bool {
+        match self.mode {
+            AppMode::Always => false,
+            AppMode::Only => self.add_games,
             AppMode::Except => self.games,
         }
     }
@@ -557,6 +586,7 @@ mod tests {
         c.apps.mode = AppMode::Only;
         c.apps.only.push("RuneLite".into());
         c.apps.games = true;
+        c.apps.add_games = false;
         c.apps.skipped_games.push("Terraria".into());
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);

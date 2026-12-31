@@ -299,8 +299,9 @@ chosen application is closed or opened again.
   there before, and takes under half a second. Nothing is stored.
 - A program counts as a game if it is in a game's folder, whatever it is called. Crash
   reporters and installers do not, and launchers and servers give way to others.
-- Detected games go with either list. With "only", they count as if ticked, except for
-  those the user unticks. With "except", only they are recorded, unless something ticked
+- Detected games go with either list. With "only", they count as if ticked, unless this is
+  turned off, except for those the user unticks. One that starts later than what is being
+  recorded takes over, but not in the middle of a recording. With "except", only they are recorded, unless something ticked
   is open.
 - An exact name beats a close one, so a launcher gives way to its game, but never in
   the middle of a recording.

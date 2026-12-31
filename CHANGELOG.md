@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1
+
+- With "Only for chosen apps", games from Steam, Epic and GOG are now added by themselves
+  and recorded when they start, also those you install later. You can turn this off
+  under "Detected games", or untick single games
+- A game that you start takes over from the app that was being recorded, unless you are
+  recording to a file
+
 ## 0.8.0
 
 - Slipstream can start with Windows, in the tray. Turn it on in Settings, or when you

@@ -517,13 +517,16 @@ impl SettingsPage {
         if self.draft.apps.mode != AppMode::Always {
             row(ui, "Detected games", |ui| {
                 // What it does to the list differs.
-                let text = if self.draft.apps.mode == AppMode::Only {
-                    "Also record every game from Steam, Epic and GOG"
+                let apps = &mut self.draft.apps;
+                let (is_on, text) = if apps.mode == AppMode::Only {
+                    let text = "Add them by themselves, and record when one starts";
+                    (&mut apps.add_games, text)
                 } else {
-                    "Only record games from Steam, Epic and GOG"
+                    let text = "Only record games from Steam, Epic and GOG";
+                    (&mut apps.games, text)
                 };
-                ui.checkbox(&mut self.draft.apps.games, text)
-                    .on_hover_text("Finds the games installed on this PC, also those you install later. For games from elsewhere, tick them below.");
+                ui.checkbox(is_on, text)
+                    .on_hover_text("Finds the games from Steam, Epic and GOG on this PC, also those you install later. For games from elsewhere, tick them below.");
                 let found = match self.app_tiles.games(controller) {
                     0 => "None found".into(),
                     1 => "1 found".into(),

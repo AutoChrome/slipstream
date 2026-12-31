@@ -1,8 +1,8 @@
 //! Decides whether to record, going by the applications that are open and
 //! where the electricity comes from.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -63,6 +63,30 @@ pub struct Decision {
     pub app: Option<App>,
 }
 
+/// The order in which programs were opened.
+#[derive(Debug, Clone, Default)]
+pub struct Opened {
+    looks: u64,
+    /// At which look each was first there.
+    first: HashMap<PathBuf, u64>,
+}
+
+impl Opened {
+    fn note(&mut self, open: &[OpenApp]) {
+        self.looks += 1;
+        self.first
+            .retain(|p, _| open.iter().any(|a| a.program == *p));
+        for app in open {
+            let first = self.first.entry(app.program.clone());
+            first.or_insert(self.looks);
+        }
+    }
+
+    fn of(&self, program: &Path) -> u64 {
+        self.first.get(program).copied().unwrap_or(0)
+    }
+}
+
 /// `current` is what is being recorded now, and `may_switch` says whether it
 /// may be left for one that fits better.
 pub fn decide(
@@ -70,13 +94,14 @@ pub fn decide(
     power: PowerSource,
     open: &[OpenApp],
     games: &Games,
+    opened: &Opened,
     current: Option<&App>,
     may_switch: bool,
 ) -> Decision {
     let apps = &config.apps;
     let app = apps
         .picks_window()
-        .then(|| choose(apps, open, games, current, may_switch))
+        .then(|| choose(apps, open, games, opened, current, may_switch))
         .flatten();
     let hold = if config.power.only_plugged_in && power.on_battery {
         // Comes before everything else.
@@ -106,33 +131,52 @@ fn fit(wanted: &[String], app: &OpenApp, games: &Games) -> Option<Match> {
 
 /// Whether an application is one to record, and how well it fits.
 fn fit_to_record(apps: &Apps, app: &OpenApp, games: &Games) -> Option<Match> {
-    let game = games.of(&app.program).filter(|_| apps.games);
-    // The lists of the other mode do not count.
-    let (only, skipped) = match apps.mode {
-        AppMode::Only => (&apps.only[..], &apps.skipped_games[..]),
-        _ => (&[][..], &[][..]),
+    // The list of the other mode does not count.
+    let ticked = match apps.mode {
+        AppMode::Only => fit(&apps.only, app, games),
+        _ => None,
     };
-    let is_skipped = |name: &str| {
-        skipped
-            .iter()
-            .any(|n| compare(n, name) == Some(Match::Same))
-    };
-    let as_game = game
-        .filter(|g| !is_skipped(&g.name))
-        .and_then(|_| certainty(&app.program));
-    fit(only, app, games).max(as_game)
+    ticked.max(fit_as_game(apps, app, games))
+}
+
+/// The same for a game that counts without being ticked.
+fn fit_as_game(apps: &Apps, app: &OpenApp, games: &Games) -> Option<Match> {
+    let game = games.of(&app.program).filter(|_| apps.follows_games())?;
+    let is_same = |n: &String| compare(n, &game.name) == Some(Match::Same);
+    if apps.mode == AppMode::Only && apps.skipped_games.iter().any(is_same) {
+        return None;
+    }
+    certainty(&app.program)
+}
+
+/// A game that was started after what is being recorded, and is not a part of
+/// it.
+fn started_since<'a>(
+    current: &OpenApp,
+    apps: &Apps,
+    open: &'a [OpenApp],
+    games: &Games,
+    opened: &Opened,
+) -> Option<&'a OpenApp> {
+    let before = opened.of(&current.program);
+    open.iter()
+        .filter(|a| !a.is_minimised && opened.of(&a.program) > before)
+        .filter(|a| fit_as_game(apps, a, games) == Some(Match::Same))
+        .filter(|a| games.of(&a.program) != games.of(&current.program))
+        .max_by_key(|a| opened.of(&a.program))
 }
 
 fn choose(
     apps: &Apps,
     open: &[OpenApp],
     games: &Games,
+    opened: &Opened,
     current: Option<&App>,
     may_switch: bool,
 ) -> Option<App> {
     let kept = current.and_then(|c| {
         let app = open.iter().find(|a| a.window == c.window)?;
-        Some((c, fit_to_record(apps, app, games)?))
+        Some((c, app, fit_to_record(apps, app, games)?))
     });
     // The frontmost of those that fit best, so that a launcher which stays open
     // gives way to its game.
@@ -144,12 +188,18 @@ fn choose(
             best = Some((app, fit));
         }
     }
-    if let Some((app, fit)) = kept
-        && (!may_switch || best.is_none_or(|(_, b)| b <= fit))
-    {
-        return Some(app.clone());
+    let mut first = best.map(|(app, _)| app);
+    if let Some((kept, app, fit)) = kept {
+        if !may_switch {
+            return Some(kept.clone());
+        }
+        if let Some(game) = started_since(app, apps, open, games, opened) {
+            first = Some(game);
+        } else if best.is_none_or(|(_, b)| b <= fit) {
+            return Some(kept.clone());
+        }
     }
-    let (first, _) = best?;
+    let first = first?;
     // Its main window rather than a small one that happens to be in front.
     let own = open
         .iter()
@@ -165,6 +215,7 @@ fn choose(
 pub struct Watcher {
     names: AppNames,
     looked: Option<Instant>,
+    opened: Opened,
     games: Arc<Games>,
     /// Looks for games on a thread of its own, as a disk may be asleep.
     finding: Option<JoinHandle<Games>>,
@@ -180,6 +231,7 @@ impl Watcher {
         Self {
             names: AppNames::default(),
             looked: None,
+            opened: Opened::default(),
             games: Arc::default(),
             finding: None,
             found: None,
@@ -193,9 +245,11 @@ impl Watcher {
         self.looked = Some(Instant::now());
         #[cfg(test)]
         if let Some(pretended) = &self.pretended {
+            self.opened.note(pretended);
             return pretended.clone();
         }
         let open = open_apps(&mut self.names);
+        self.opened.note(&open);
         self.find_games(&open);
         open
     }
@@ -203,6 +257,11 @@ impl Watcher {
     /// The installed games, as far as they are known by now.
     pub fn games(&self) -> Arc<Games> {
         Arc::clone(&self.games)
+    }
+
+    /// In which order the programs were opened that are open now.
+    pub fn opened(&self) -> Opened {
+        self.opened.clone()
     }
 
     /// Looks for games again soon, if that was a while ago.
@@ -278,7 +337,15 @@ mod tests {
     };
 
     fn run(config: &Config, open: &[OpenApp], current: Option<&App>) -> Decision {
-        decide(config, PLUGGED, open, &Games::default(), current, true)
+        decide(
+            config,
+            PLUGGED,
+            open,
+            &Games::default(),
+            &Opened::default(),
+            current,
+            true,
+        )
     }
 
     #[test]
@@ -320,6 +387,7 @@ mod tests {
             PLUGGED,
             &all,
             &Games::default(),
+            &Opened::default(),
             Some(&launcher),
             false,
         );
@@ -347,13 +415,22 @@ mod tests {
             ..open(window, name, 100)
         };
         let decide = |config: &Config, open: &[OpenApp], current: Option<&App>| {
-            decide(config, PLUGGED, open, &games, current, true)
+            decide(
+                config,
+                PLUGGED,
+                open,
+                &games,
+                &Opened::default(),
+                current,
+                true,
+            )
         };
         let launcher = at(1, "Start", r"D:\Games\SW\Launcher.exe");
         let main = at(2, "SW_DX11", r"d:\games\sw\bin\sw_dx11.exe");
         let crash = at(3, "Reporter", r"D:\Games\SW\CrashReporter.exe");
         let tool = at(4, "Tool", r"D:\Games\Tool\tool.exe");
         let mut config = config(AppMode::Only);
+        config.apps.add_games = false;
         let all = [tool.clone(), launcher.clone(), main.clone()];
         assert_eq!(decide(&config, &all, None).hold, Some(Hold::NoApp));
         // Its title was ticked, which is not what its program is called.
@@ -364,6 +441,7 @@ mod tests {
         assert_eq!(app.window, WindowId(2));
         config.apps.only.clear();
 
+        config.apps.add_games = true;
         config.apps.games = true;
         config.apps.skipped_games = vec!["tool".into()];
         let first = decide(&config, &[tool.clone(), launcher], None)
@@ -398,6 +476,53 @@ mod tests {
     }
 
     #[test]
+    fn a_game_takes_over_when_it_starts() {
+        let game = |name: &str, folder: &str| crate::games::Game {
+            name: name.into(),
+            store: crate::games::Store::Epic,
+            folder: folder.into(),
+            program: None,
+        };
+        let games = Games::new(vec![game("One", r"D:\One"), game("Two", r"D:\Two")]);
+        let at = |window, name: &str, program: &str| OpenApp {
+            program: program.into(),
+            ..open(window, name, 100)
+        };
+        let config = config(AppMode::Only);
+        assert!(config.apps.add_games);
+        let mut opened = Opened::default();
+        let mut look = |open: &[OpenApp], current: Option<&App>, may_switch| {
+            opened.note(open);
+            let app = decide(&config, PLUGGED, open, &games, &opened, current, may_switch).app;
+            app.unwrap()
+        };
+        let runelite = at(1, "RuneLite", r"D:\RuneLite.exe");
+        let one = at(2, "One", r"D:\One\one.exe");
+        let helper = at(3, "Overlay", r"D:\One\overlay.exe");
+        let two = at(4, "Two", r"D:\Two\two.exe");
+
+        // Both were there from the start, so neither is newer.
+        let both = [runelite.clone(), one.clone()];
+        let first = look(&both, None, true);
+        assert_eq!(look(&both, Some(&first), true), first);
+        let first = look(std::slice::from_ref(&runelite), None, true);
+        assert_eq!(first.window, WindowId(1));
+        // Not in the middle of a recording, but after it.
+        assert_eq!(look(&both, Some(&first), false), first);
+        let next = look(&both, Some(&first), true);
+        assert_eq!(next.window, WindowId(2));
+        assert_eq!(look(&both, Some(&next), true), next);
+        // Another program of the same game does not.
+        let all = [helper, runelite.clone(), one.clone()];
+        assert_eq!(look(&all, Some(&next), true), next);
+        let all = [runelite.clone(), one, two];
+        let last = look(&all, Some(&next), true);
+        assert_eq!(last.window, WindowId(4));
+        // Back to what is left.
+        assert_eq!(look(&[runelite], Some(&last), true).window, WindowId(1));
+    }
+
+    #[test]
     fn unwanted_apps_stop_it_and_the_battery_comes_first() {
         let mut config = config(AppMode::Except);
         let all = [open(1, "RuneLite", 9), open(2, "My Bank", 9)];
@@ -411,7 +536,15 @@ mod tests {
         };
         for mode in [AppMode::Always, AppMode::Only, AppMode::Except] {
             config.apps.mode = mode;
-            let decision = decide(&config, battery, &all, &Games::default(), None, true);
+            let decision = decide(
+                &config,
+                battery,
+                &all,
+                &Games::default(),
+                &Opened::default(),
+                None,
+                true,
+            );
             assert_eq!(decision.hold, Some(Hold::Power));
         }
         config.apps.mode = AppMode::Always;

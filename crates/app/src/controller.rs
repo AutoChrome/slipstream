@@ -497,12 +497,13 @@ impl Controller {
     /// are open. A recording to a file is finished and kept.
     fn follow(&self) {
         let looks = self.current().config.apps.mode != AppMode::Always;
-        let (open, games) = if looks {
+        let (open, games, opened) = if looks {
             let mut watcher = lock(&self.0.watcher);
-            let (open, games) = (watcher.look(), watcher.games());
+            let open = watcher.look();
+            let (games, opened) = (watcher.games(), watcher.opened());
             drop(watcher);
             lock(&self.0.known_apps).note(&open);
-            (open, games)
+            (open, games, opened)
         } else {
             Default::default()
         };
@@ -514,6 +515,7 @@ impl Controller {
                 current.power,
                 &open,
                 &games,
+                &opened,
                 current.app.as_ref(),
                 !is_recording,
             );
