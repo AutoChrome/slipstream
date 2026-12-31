@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+- Captions appear when the words are said, and sentences stay together
+- Captions no longer make up words where nobody speaks, and are ready about three times sooner
+- Captions can listen to your microphone and voice chat together, without the game
+
 ## 0.7.0
 
 - Freeze the picture at the marker (F), or show the last 3 seconds again in slow motion (R)

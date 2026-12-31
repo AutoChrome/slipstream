@@ -30,11 +30,11 @@ pub fn sound_names(project: &Project) -> Vec<String> {
 }
 
 /// Gives the sound of the whole timeline in pieces, and how much of it is done.
-/// With `only`, all other sounds are left out. What can be heard is as loud as
+/// Unless `only` is empty, all other sounds are left out. What can be heard is as loud as
 /// it was recorded.
 pub fn listen(
     project: &Project,
-    only: Option<&str>,
+    only: &[String],
     mut each: impl FnMut(&[[f32; 2]], f32) -> ControlFlow<()>,
 ) -> Result<(), EditorError> {
     let _runtime = MediaRuntime::new()?;
@@ -44,7 +44,7 @@ pub fn listen(
         for clip in &mut layer.clips {
             let names = clip.media.sounds.clone();
             for (sound, name) in clip.sounds.iter_mut().zip(names) {
-                sound.muted |= sound.volume <= 0.0 || only.is_some_and(|only| only != name);
+                sound.muted |= sound.volume <= 0.0 || (!only.is_empty() && !only.contains(&name));
                 sound.volume = 1.0;
             }
         }

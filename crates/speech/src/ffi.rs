@@ -5,7 +5,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::AtomicI32;
 
 unsafe extern "C" {
-    fn slipstream_speech_open(data: *const u8, size: usize) -> *mut c_void;
+    fn slipstream_speech_open(data: *const u8, size: usize, is_small: bool) -> *mut c_void;
     fn slipstream_speech_close(speech: *mut c_void);
     fn slipstream_speech_run(
         speech: *mut c_void,
@@ -13,7 +13,6 @@ unsafe extern "C" {
         count: i32,
         language: *const c_char,
         threads: i32,
-        letters: i32,
         percent: *const AtomicI32,
         stop: *const AtomicI32,
     ) -> i32;
@@ -29,9 +28,11 @@ unsafe extern "C" {
 /// A loaded model. It is not `Sync`, as a run changes it.
 pub struct Speech(NonNull<c_void>);
 
+/// One word, starting with a space if the language has them.
 pub struct Piece {
     pub words: String,
-    /// In hundredths of a second.
+    /// When its first and last sound is said, in hundredths of a second. Less
+    /// than 0 if that is not known.
     pub from: i64,
     pub to: i64,
     /// How likely it is that nobody spoke.
@@ -40,7 +41,7 @@ pub struct Piece {
 
 impl Speech {
     /// Give only a model that has been checked, because the C++ code trusts it.
-    pub fn open(model: &[u8]) -> Option<Self> {
+    pub fn open(model: &[u8], is_small: bool) -> Option<Self> {
         // Everything else in here would stop the program on such a processor.
         let is_able = is_x86_feature_detected!("avx2")
             && is_x86_feature_detected!("fma")
@@ -51,7 +52,8 @@ impl Speech {
         }
         // SAFETY: the slice is only read, during the call, and its own size is
         // given. The processor can do what the code was compiled for.
-        NonNull::new(unsafe { slipstream_speech_open(model.as_ptr(), model.len()) }).map(Self)
+        NonNull::new(unsafe { slipstream_speech_open(model.as_ptr(), model.len(), is_small) })
+            .map(Self)
     }
 
     /// `None` if it failed or was stopped.
@@ -60,7 +62,6 @@ impl Speech {
         samples: &[f32],
         language: &CString,
         threads: i32,
-        letters: i32,
         percent: &AtomicI32,
         stop: &AtomicI32,
     ) -> Option<Vec<Piece>> {
@@ -76,7 +77,6 @@ impl Speech {
                 count,
                 language.as_ptr(),
                 threads,
-                letters,
                 percent,
                 stop,
             )

@@ -190,7 +190,10 @@ call, so none of the library's structs have to be described twice.
 - It needs AVX2, which is checked before anything is called.
 - The models are pinned by address and SHA-256. They are checked after the download and
   each time before use, because the C++ code trusts them.
-- The model makes up words where there is silence. Captions of quiet parts are left out.
+- The model makes up words where there is silence, and then loses track of the time. So the
+  voice detector of `nnnoiseless` first finds the parts with speech. Only those are given to
+  the model, joined together, and the time of every word is worked out from its place. Words are timed by the sound
+  that the model attends to (DTW), as its own times are off by seconds.
 - `cargo test -p slipstream -- --ignored spoken_words` checks real recognition with a voice
   of Windows. It needs `SLIPSTREAM_SPEECH` to be a folder with a model.
 

@@ -8,7 +8,7 @@ use eframe::egui::{self, Grid, Label, ProgressBar, RichText, Ui};
 use slipstream_core::Ticks;
 use slipstream_editor::{EditorError, listen, sound_names};
 use slipstream_project::{Edge, Project, Text};
-use slipstream_speech::{Caption, LANGUAGES, Model, SpeechError, Thinner, Watch, captions};
+use slipstream_speech::{Caption, LANGUAGES, Model, Sound, SpeechError, Watch, captions};
 
 use super::{Open, free_layer};
 use crate::format;
@@ -20,9 +20,9 @@ const SIZE: f32 = 0.055;
 const SHORTEST: Ticks = Ticks::from_millis(700);
 
 pub struct CaptionsDialog {
-    /// `None` is everything that can be heard.
-    sound: Option<String>,
-    sounds: Vec<Option<String>>,
+    /// Names of sounds. None at all is everything that can be heard.
+    sound: Vec<String>,
+    sounds: Vec<Vec<String>>,
     language: &'static str,
     model: Model,
     folder: PathBuf,
@@ -33,13 +33,18 @@ pub struct CaptionsDialog {
 impl CaptionsDialog {
     pub fn new(project: &Project, folder: PathBuf) -> Self {
         let names = sound_names(project);
-        let is_microphone = |n: &&String| n.to_lowercase().contains("microphone");
+        // People, without the sounds of a game.
+        let is_person = |n: &&String| matches!(n.as_str(), "Microphone" | "Voice chat");
+        let people: Vec<_> = names.iter().filter(is_person).cloned().collect();
+        let mut sounds = vec![vec![]];
+        if people.len() > 1 {
+            sounds.push(people.clone());
+        }
+        sounds.extend(names.into_iter().map(|n| vec![n]));
         let model = Model::ALL.into_iter().find(|m| m.is_here(&folder));
         Self {
-            sound: names.iter().find(is_microphone).cloned(),
-            sounds: std::iter::once(None)
-                .chain(names.into_iter().map(Some))
-                .collect(),
+            sound: people,
+            sounds,
             language: "auto",
             model: model.unwrap_or(Model::Accurate),
             folder,
@@ -67,7 +72,7 @@ struct Job {
 
 struct Order {
     project: Arc<Project>,
-    sound: Option<String>,
+    sound: Vec<String>,
     language: &'static str,
     model: Model,
     folder: PathBuf,
@@ -116,15 +121,15 @@ impl Order {
                 .map_err(failed)?;
         }
         let model = self.model.load(&self.folder).map_err(failed)?;
-        let (mut thinner, mut sound) = (Thinner::default(), vec![]);
-        listen(&self.project, self.sound.as_deref(), |piece, done| {
-            thinner.add(piece, &mut sound);
+        let mut sound = Sound::default();
+        listen(&self.project, &self.sound, |piece, done| {
+            sound.add(piece);
             set(Stage::Listening(done));
             goes_on()
         })
         .map_err(|e: EditorError| e.to_string())?;
         set(Stage::Recognising);
-        captions(&model, &sound, self.language, watch).map_err(failed)
+        captions((&model, self.model), &sound, self.language, watch).map_err(failed)
     }
 }
 
@@ -188,9 +193,16 @@ impl Open {
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
                 row(ui, "Listen to", |ui| {
-                    choice(ui, "Listen to", &mut dialog.sound, &dialog.sounds, |s| {
-                        s.clone().unwrap_or_else(|| "Everything".into())
-                    });
+                    choice(
+                        ui,
+                        "Listen to",
+                        &mut dialog.sound,
+                        &dialog.sounds,
+                        |s| match &s[..] {
+                            [] => "Everything".into(),
+                            names => names.join(" and "),
+                        },
+                    );
                 });
                 row(ui, "Language", |ui| {
                     let codes = LANGUAGES.map(|(code, _)| code);
@@ -385,34 +397,89 @@ mod tests {
     fn spoken_words_are_recognised() {
         let folder = PathBuf::from(std::env::var("SLIPSTREAM_SPEECH").unwrap());
         let dir = tempfile::tempdir().unwrap();
-        let wave = dir.path().join("speech.wav");
-        speak("Watch out, the dragon is behind you.", &wave);
-        let media = {
-            let _runtime = slipstream_win::MediaRuntime::new().unwrap();
-            slipstream_editor::probe(&wave).unwrap()
-        };
+        // After long and short pauses, and short sentences, which are harder.
+        let said = [
+            (2.0, "Watch out, the dragon is behind you."),
+            (9.0, "I went under the bridge."),
+            (12.0, "Come back."),
+            (20.0, "Can you open the door as well?"),
+            (31.0, "What about this key?"),
+        ];
         let mut project = Project::new(1920, 1080, 60);
-        project.add(media, 0, Ticks::from_secs(2));
+        let mut times = vec![];
+        for (n, (start, words)) in said.iter().enumerate() {
+            let wave = dir.path().join(format!("{n}.wav"));
+            speak(words, &wave);
+            let _runtime = slipstream_win::MediaRuntime::new().unwrap();
+            let media = slipstream_editor::probe(&wave).unwrap();
+            let id = project.add(media, 0, Ticks::from_millis((start * 1_000.0) as i64));
+            times.push((*start, project.clip(id).unwrap().end().as_secs_f64()));
+        }
+        let plain = |words: &str| -> String {
+            let letters = words.chars().filter(|c| c.is_alphanumeric() || *c == ' ');
+            letters.collect::<String>().to_lowercase()
+        };
         for model in Model::ALL.into_iter().filter(|m| m.is_here(&folder)) {
             let order = Order {
                 project: Arc::new(project.clone()),
-                sound: None,
+                sound: vec![],
                 language: "auto",
                 model,
                 folder: folder.clone(),
             };
-            let started = std::time::Instant::now();
             let found = order.run(&Watch::default(), &|_| {}).unwrap();
-            println!("{model:?} in {:.1?}: {found:?}", started.elapsed());
-            let words: Vec<_> = found.iter().map(|c| c.words.to_lowercase()).collect();
-            let words = words.join(" ");
-            assert!(words.contains("dragon") && words.contains("behind you"));
-            assert!(found[0].from >= Ticks::from_millis(1_500));
-            assert!(found[0].from <= Ticks::from_millis(2_800));
+            for c in &found {
+                let (from, to) = (c.from.as_secs_f64(), c.to.as_secs_f64());
+                println!("{model:?} {from:6.2} to {to:6.2}  {}", c.words);
+            }
+            for ((_, words), (start, end)) in said.iter().zip(&times) {
+                // All of it, and nothing else, while it is said.
+                let here = found.iter().filter(|c| {
+                    let middle = (c.from.as_secs_f64() + c.to.as_secs_f64()) / 2.0;
+                    (*start..*end).contains(&middle)
+                });
+                let here: Vec<_> = here.collect();
+                let text: Vec<_> = here.iter().map(|c| plain(&c.words)).collect();
+                assert_eq!(text.join(" "), plain(words));
+                let late = here[0].from.as_secs_f64() - start;
+                assert!((-0.1..0.4).contains(&late), "{late:.2} s late: {words}");
+            }
 
             let watch = Watch::default();
             watch.stop();
             assert!(order.run(&watch, &|_| {}).is_err());
+        }
+    }
+
+    /// Downloads the accurate model to `SLIPSTREAM_SPEECH` if it is not there,
+    /// and shows what is said in the video `SLIPSTREAM_CLIP`.
+    #[test]
+    #[ignore = "downloads 190 MB, and needs a video of your own"]
+    fn a_video_gets_captions() {
+        let folder = PathBuf::from(std::env::var("SLIPSTREAM_SPEECH").unwrap());
+        let clip = PathBuf::from(std::env::var("SLIPSTREAM_CLIP").unwrap());
+        let media = {
+            let _runtime = slipstream_win::MediaRuntime::new().unwrap();
+            slipstream_editor::probe(&clip).unwrap()
+        };
+        let mut project = Project::new(1920, 1080, 60);
+        project.add(media, 0, Ticks::ZERO);
+        for sound in CaptionsDialog::new(&project, folder.clone()).sounds {
+            let order = Order {
+                project: Arc::new(project.clone()),
+                sound,
+                language: "auto",
+                model: Model::Accurate,
+                folder: folder.clone(),
+            };
+            let started = std::time::Instant::now();
+            let found = order.run(&Watch::default(), &|_| {}).unwrap();
+            println!("{:?} in {:.1?}", order.sound, started.elapsed());
+            for c in &found {
+                let (from, to) = (c.from.as_secs_f64(), c.to.as_secs_f64());
+                println!("  {from:6.2} to {to:6.2}  {}", c.words);
+            }
+            assert!(place(&mut project.clone(), &found));
         }
     }
 

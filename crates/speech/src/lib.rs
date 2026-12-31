@@ -5,19 +5,24 @@
 mod ffi;
 mod model;
 mod sound;
+mod voice;
 
 use std::ffi::CString;
+use std::ops::Range;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use slipstream_core::Ticks;
+use voice::Speech;
 
 pub use model::Model;
-pub use sound::Thinner;
+pub use voice::Sound;
 
-/// What [`Thinner`] makes, in samples per second.
-pub const RATE: u32 = 16_000;
+/// What the model wants, in samples per second.
+const RATE: u32 = 16_000;
 /// Fits on one line of a video.
-const LETTERS: i32 = 42;
+const LETTERS: usize = 42;
+/// A longer one starts a new caption, in hundredths of a second.
+const PAUSE: usize = 60;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpeechError {
@@ -86,46 +91,68 @@ impl Watch {
     }
 }
 
-/// Finds what is said in sound of [`RATE`]. This takes a while, and half of the
-/// processor. `model` comes from [`Model::load`].
+/// Finds what is said. This takes a while, and half of the processor. `model`
+/// comes from [`Model::load`].
 pub fn captions(
-    model: &[u8],
-    sound: &[f32],
+    (model, kind): (&[u8], Model),
+    sound: &Sound,
     language: &str,
     watch: &Watch,
 ) -> Result<Vec<Caption>, SpeechError> {
+    let speech = sound.speech();
+    if speech.samples.is_empty() {
+        return Ok(vec![]);
+    }
     let language = CString::new(language).map_err(|_| SpeechError::Failed)?;
-    let mut speech = ffi::Speech::open(model).ok_or(SpeechError::Unable)?;
+    let mut engine =
+        ffi::Speech::open(model, kind == Model::Accurate).ok_or(SpeechError::Unable)?;
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2);
     let threads = threads.clamp(1, 8) as i32;
-    let found = speech.run(
-        sound,
-        &language,
-        threads,
-        LETTERS,
-        &watch.percent,
-        &watch.stop,
-    );
+    // It wants at least a second.
+    let mut samples = speech.samples.clone();
+    samples.resize(samples.len().max(RATE as usize * 11 / 10), 0.0);
+    let found = engine.run(&samples, &language, threads, &watch.percent, &watch.stop);
     if watch.is_stopped() {
         return Err(SpeechError::Cancelled);
     }
-    Ok(tidy(found.ok_or(SpeechError::Failed)?, sound))
+    Ok(lines(&found.ok_or(SpeechError::Failed)?, &speech))
 }
 
-/// Leaves out what nobody said, and puts the rest one after the other.
-fn tidy(pieces: Vec<ffi::Piece>, sound: &[f32]) -> Vec<Caption> {
-    let mut captions: Vec<Caption> = vec![];
-    for piece in pieces {
-        let words = without_notes(&piece.words);
-        // The model makes something up where there is only silence.
-        if words.is_empty() || piece.silence > 0.8 || is_quiet(sound, piece.from, piece.to) {
+/// Puts words together that are said together.
+fn lines(words: &[ffi::Piece], speech: &Speech) -> Vec<Caption> {
+    let mut lines: Vec<(usize, String, Range<usize>)> = vec![];
+    let mut words = words.iter().filter(|w| w.silence < 0.8).peekable();
+    while let Some(word) = words.next() {
+        let text = word.words.trim();
+        let Some((part, time)) = speech.place(word.from, word.to, words.peek().map(|w| w.from))
+        else {
             continue;
+        };
+        if let Some((last_part, line, last)) = lines.last_mut() {
+            let length = line.chars().count() + 1 + text.chars().count();
+            let ends = line.ends_with(['.', '?', '!', '…']) && line.chars().count() > 12;
+            let pause = time.start.saturating_sub(last.end);
+            if part == *last_part && length <= LETTERS && !ends && pause < PAUSE {
+                // Some languages do not have spaces.
+                if word.words.starts_with(' ') {
+                    line.push(' ');
+                }
+                line.push_str(text);
+                last.end = time.end.max(last.end);
+                continue;
+            }
         }
-        let time = |hundredths: i64| Ticks::from_millis(hundredths.max(0) * 10);
+        let limit = lines.last().map_or(0, |(_, _, last)| last.end);
+        let start = speech.start_of_voice(time.start, limit);
+        lines.push((part, text.to_owned(), start..time.end));
+    }
+    let mut captions: Vec<Caption> = vec![];
+    for (_, line, spoken) in lines {
+        let words = without_notes(&line);
         let from = captions.last().map_or(Ticks::ZERO, |c| c.to);
-        let from = time(piece.from).max(from);
-        let to = time(piece.to);
-        if to > from {
+        let from = voice::time(spoken.start).max(from);
+        let to = voice::time(spoken.end);
+        if !words.is_empty() && to > from {
             captions.push(Caption { words, from, to });
         }
     }
@@ -150,60 +177,64 @@ fn without_notes(words: &str) -> String {
     if has_words { kept } else { String::new() }
 }
 
-fn is_quiet(sound: &[f32], from: i64, to: i64) -> bool {
-    let place = |t: i64| (t.max(0) as usize * RATE as usize / 100).min(sound.len());
-    let part = &sound[place(from)..place(to).max(place(from))];
-    // The loudest tenth of a second counts.
-    let loudness = |part: &[f32]| part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32;
-    let loudest = part.chunks(RATE as usize / 10).map(loudness);
-    loudest.fold(0.0, f32::max).sqrt() < 0.002
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ffi::Piece;
 
     #[test]
-    fn only_what_was_said_is_kept() {
-        let mut sound = vec![0.1; 3 * RATE as usize];
-        sound.extend(vec![0.0; 3 * RATE as usize]);
-        let piece = |words: &str, from, to, silence| Piece {
+    fn words_become_lines_with_their_own_times() {
+        // Somebody speaks from 1 to 4 s, and from 6 to 8 s.
+        let speech = Speech::of(&[100..400, 600..800], 1_000);
+        let word = |words: &str, from, to| Piece {
             words: words.into(),
             from,
             to,
-            silence,
+            silence: 0.1,
         };
-        let pieces = vec![
-            piece(" Nice (laughs) one!", 0, 100, 0.1),
-            piece("[Music]", 100, 120, 0.1),
-            piece(" ...", 120, 130, 0.1),
-            piece(" Overlaps", 90, 200, 0.1),
-            piece(" Noise", 200, 250, 0.95),
-            piece(" Thanks for watching", 400, 500, 0.1),
-            piece(" After the end", 900, 950, 0.1),
+        // Counted in speech alone, with a quarter of a second around each part.
+        let words = [
+            word(" Watch", 25, 25),
+            word(" out,", 60, 70),
+            word(" the", 100, 100),
+            word(" dragon", 120, 150),
+            word(" [Music]", 200, 210),
+            word(" Behind", 380, 380),
+            word(" you!", 420, 420),
+            word(" Made up", 2_000, 2_100),
         ];
-        let found = tidy(pieces, &sound);
+        let found = lines(&words, &speech);
         let found: Vec<_> = found
             .iter()
             .map(|c| (c.words.as_str(), c.from, c.to))
             .collect();
-        let ms = Ticks::from_millis;
+        let ms = |t: i64| Ticks::from_millis(t * 10);
         assert_eq!(
             found,
             [
-                ("Nice one!", ms(0), ms(1_000)),
-                ("Overlaps", ms(1_000), ms(2_000)),
+                ("Watch out, the dragon", ms(100), ms(400)),
+                ("Behind you!", ms(600), ms(800)),
             ]
         );
+        let long: Vec<_> = (0..30)
+            .map(|n| word(" word", n * 10, n * 10 + 10))
+            .collect();
+        let found = lines(&long, &speech);
+        assert!(found.iter().all(|c| c.words.chars().count() <= LETTERS));
+        assert_eq!(found.len(), 4);
+    }
+
+    #[test]
+    fn descriptions_of_sounds_are_dropped() {
+        assert_eq!(without_notes(" Nice (laughs) one!"), "Nice one!");
+        assert_eq!(without_notes("[Music]"), "");
+        assert_eq!(without_notes(" ..."), "");
     }
 
     #[test]
     fn what_is_no_model_is_refused() {
-        let watch = Watch::default();
         for model in [&b""[..], b"something else entirely, but long enough"] {
-            let found = captions(model, &[0.0; 16_000], "en", &watch);
-            assert!(matches!(found, Err(SpeechError::Unable)));
+            assert!(ffi::Speech::open(model, true).is_none());
         }
     }
 }

@@ -671,9 +671,10 @@ fn one_sound_is_listened_to() {
     assert_eq!(sound_names(&project), ["System", "Microphone"]);
     // How loud it is in the video does not matter for this.
     project.clip_mut(id).unwrap().sounds[0].volume = 0.1;
-    let loudest = |project: &Project, only: Option<&str>| {
+    let loudest = |project: &Project, only: &[&str]| {
         let (mut most, mut frames, mut end) = (0.0f32, 0, 0.0);
-        listen(project, only, |piece, done| {
+        let only: Vec<_> = only.iter().map(|&n| n.to_owned()).collect();
+        listen(project, &only, |piece, done| {
             most = piece.iter().flatten().fold(most, |m, s| m.max(s.abs()));
             frames += piece.len();
             end = done;
@@ -684,10 +685,10 @@ fn one_sound_is_listened_to() {
         assert_eq!(end, 1.0);
         most
     };
-    assert!(loudest(&project, None) > 0.1);
-    assert!(loudest(&project, Some("System")) > 0.1);
-    assert!(loudest(&project, Some("Microphone")) < 0.001);
-    let stopped = listen(&project, None, |_, _| ControlFlow::Break(()));
+    assert!(loudest(&project, &[]) > 0.1);
+    assert!(loudest(&project, &["System", "Microphone"]) > 0.1);
+    assert!(loudest(&project, &["Microphone"]) < 0.001);
+    let stopped = listen(&project, &[], |_, _| ControlFlow::Break(()));
     assert!(stopped.is_err());
     project.clip_mut(id).unwrap().sounds[0].muted = true;
     assert_eq!(sound_names(&project), ["Microphone"]);

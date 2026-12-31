@@ -3397,6 +3397,7 @@ name = "slipstream-speech"
 version = "0.7.0"
 dependencies = [
  "cc",
+ "nnnoiseless",
  "sha2",
  "slipstream-core",
  "slipstream-net",
