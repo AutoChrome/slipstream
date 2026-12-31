@@ -74,6 +74,10 @@ fn build(is_cpp: bool, is_fast: bool, files: &[std::path::PathBuf], name: &str) 
         .warnings(false)
         .flag("/utf-8")
         .flag(if is_cpp { "/std:c++17" } else { "/std:c11" });
+    // Messages about errors in headers would otherwise contain the full path, and
+    // with it the name of whoever built the program.
+    let here = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    build.flag(format!("/d1trimfile:{here}\\"));
     if is_cpp {
         build.flag("/EHsc");
     }
