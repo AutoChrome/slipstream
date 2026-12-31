@@ -4,7 +4,8 @@
 //! Recording, the tray icon and the hotkeys run on their own threads for as
 //! long as the program does. The window exists only while it is open, so a
 //! dismissed window costs nothing.
-#![windows_subsystem = "windows"]
+// Not for tests: without a console, every program they start would open one.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
 mod accounts;
