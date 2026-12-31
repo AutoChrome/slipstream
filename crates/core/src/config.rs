@@ -194,6 +194,13 @@ pub struct Apps {
     /// Names, which only have to be close. See [`app_name::compare`].
     pub only: Vec<String>,
     pub except: Vec<String>,
+    /// Goes with either list. With `only`, every game of Steam, Epic and GOG
+    /// counts as well, apart from `skipped_games`. With `except`, only games
+    /// are recorded. Only written if used, as above.
+    #[serde(skip_serializing_if = "is_false")]
+    pub games: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_games: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +217,15 @@ pub enum AppMode {
 impl Apps {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether the window of one application is recorded instead of a screen.
+    pub fn picks_window(&self) -> bool {
+        match self.mode {
+            AppMode::Always => false,
+            AppMode::Only => true,
+            AppMode::Except => self.games,
+        }
     }
 
     /// Whether it can be in a list.
@@ -417,7 +433,13 @@ impl Config {
         if !self.audio.voice_app.iter().all(|n| Apps::is_name(n)) {
             return Err(ConfigError::Apps);
         }
-        for list in [&self.apps.only, &self.apps.except, &self.audio.chosen_apps] {
+        let apps = &self.apps;
+        for list in [
+            &apps.only,
+            &apps.except,
+            &apps.skipped_games,
+            &self.audio.chosen_apps,
+        ] {
             if list.len() > MAX_APPS || !list.iter().all(|n| Apps::is_name(n)) {
                 return Err(ConfigError::Apps);
             }
@@ -534,6 +556,8 @@ mod tests {
         c.output.directory = Some(r"D:\Clips".into());
         c.apps.mode = AppMode::Only;
         c.apps.only.push("RuneLite".into());
+        c.apps.games = true;
+        c.apps.skipped_games.push("Terraria".into());
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
     }
@@ -568,7 +592,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_rejected_and_never_saved() {
-        let edits: [fn(&mut Config); 14] = [
+        let edits: [fn(&mut Config); 15] = [
             |c| c.video.fps = 0,
             |c| c.video.bitrate_kbps = u32::MAX,
             |c| {
@@ -593,6 +617,7 @@ mod tests {
             },
             |c| c.apps.only = vec!["a\nb".into()],
             |c| c.apps.except = vec!["a".into(); MAX_APPS + 1],
+            |c| c.apps.skipped_games = vec![String::new()],
         ];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");

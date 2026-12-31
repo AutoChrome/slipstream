@@ -14,6 +14,7 @@ use slipstream_core::config::{AppMode, Apps, MAX_APPS};
 use slipstream_shell::{ProgramIcon, program_icon};
 
 use crate::controller::Controller;
+use crate::games::{Store, main_program};
 use crate::icons::{self, Icon};
 use crate::theme::{SIGN_BLUE, WHITE, bold, regular};
 use crate::widgets::shorten;
@@ -27,13 +28,18 @@ const REFRESH: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub name: String,
-    /// Not known if the user has typed the name.
+    /// Not known if the user has typed the name. For a game, this can be its
+    /// folder instead.
     pub program: Option<PathBuf>,
+    pub game: Option<Store>,
     pub is_open: bool,
 }
 
 #[derive(Default)]
 pub struct AppTiles {
+    /// Offer installed games as well. Not for sound, which goes by the names of
+    /// programs.
+    with_games: bool,
     choices: Vec<Choice>,
     looked: Option<Instant>,
     /// `None` while loading, or if there is none.
@@ -44,20 +50,45 @@ pub struct AppTiles {
 }
 
 impl AppTiles {
+    pub fn with_games() -> Self {
+        Self {
+            with_games: true,
+            ..Self::default()
+        }
+    }
+
+    /// How many games were found.
+    pub fn games(&mut self, controller: &Controller) -> usize {
+        self.look(controller);
+        self.choices.iter().filter(|c| c.game.is_some()).count()
+    }
+
     /// For choosing when to record.
     pub fn show(&mut self, ui: &mut Ui, controller: &Controller, apps: &mut Apps) {
+        let mut skipped = None;
         let (list, text) = match apps.mode {
             AppMode::Always => return,
+            AppMode::Only if apps.games => {
+                skipped = Some(&mut apps.skipped_games);
+                (
+                    &mut apps.only,
+                    "Untick a game to leave it out, and tick other apps to record them too. Recording starts when you open one, shows only its window, and pauses when you close it.",
+                )
+            }
             AppMode::Only => (
                 &mut apps.only,
-                "Tick the apps to record. Recording starts when you open one, shows only its window, and pauses when you close it.",
+                "Tick the games and apps to record. Recording starts when you open one, shows only its window, and pauses when you close it.",
+            ),
+            AppMode::Except if apps.games => (
+                &mut apps.except,
+                "Tick the games and apps that stop recording. Otherwise, it starts when you open a game, shows only its window, and pauses when you close it.",
             ),
             AppMode::Except => (
                 &mut apps.except,
-                "Tick the apps that stop recording. It pauses while one is open, which finishes a recording, and starts afresh when you close it.",
+                "Tick the games and apps that stop recording. It pauses while one is open, which finishes a recording, and starts afresh when you close it.",
             ),
         };
-        self.tick(ui, controller, list, text);
+        self.tiles(ui, controller, list, skipped, text);
     }
 
     /// Names of the applications that have been seen.
@@ -68,7 +99,11 @@ impl AppTiles {
 
     fn look(&mut self, controller: &Controller) {
         if self.looked.is_none_or(|t| t.elapsed() >= REFRESH) {
-            self.choices = controller.app_choices();
+            self.choices = if self.with_games {
+                controller.app_and_game_choices()
+            } else {
+                controller.app_choices()
+            };
             self.looked = Some(Instant::now());
         }
     }
@@ -79,6 +114,18 @@ impl AppTiles {
         ui: &mut Ui,
         controller: &Controller,
         list: &mut Vec<String>,
+        text: &str,
+    ) {
+        self.tiles(ui, controller, list, None, text);
+    }
+
+    /// With `skipped`, all games are ticked except for those.
+    fn tiles(
+        &mut self,
+        ui: &mut Ui,
+        controller: &Controller,
+        list: &mut Vec<String>,
+        skipped: Option<&mut Vec<String>>,
         text: &str,
     ) {
         self.look(controller);
@@ -92,16 +139,20 @@ impl AppTiles {
             ui.spacing_mut().item_spacing = Vec2::splat(GAP);
             ui.horizontal_wrapped(|ui| {
                 for choice in &choices {
-                    let is_ticked = list.iter().any(|n| is_same(n, &choice.name));
+                    let has = |names: &[String]| names.iter().any(|n| is_same(n, &choice.name));
+                    let is_ticked = match &skipped {
+                        Some(skipped) if choice.game.is_some() => !has(skipped),
+                        _ => has(list),
+                    };
                     let by = list.iter().find(|n| covers(n, choice)).map(String::as_str);
                     let icon = choice.program.as_ref().and_then(|p| self.icons.get(p));
                     let icon = icon.and_then(Option::as_ref);
                     let response = tile(ui, choice, icon, is_ticked, by);
                     if response.clicked() {
-                        toggled = Some((choice.name.clone(), is_ticked));
+                        toggled = Some((choice.clone(), is_ticked));
                     }
                     // An open one would come straight back.
-                    if !choice.is_open && !is_ticked {
+                    if !choice.is_open && !is_ticked && choice.game.is_none() {
                         response.context_menu(|ui| {
                             if ui.button("Remove from this list").clicked() {
                                 controller.forget_app(&choice.name);
@@ -115,11 +166,17 @@ impl AppTiles {
         if choices.is_empty() {
             ui.label("Open an app and it appears here, or add it by name.");
         }
-        if let Some((name, was_ticked)) = toggled {
+        if let Some((choice, was_ticked)) = toggled {
+            let name = &choice.name;
+            let skipped = skipped.filter(|_| choice.game.is_some());
             if was_ticked {
-                list.retain(|n| !is_same(n, &name));
-            } else {
-                add(list, &name);
+                list.retain(|n| !is_same(n, name));
+            }
+            match skipped {
+                Some(skipped) if was_ticked => add(skipped, name),
+                Some(skipped) => skipped.retain(|n| !is_same(n, name)),
+                None if was_ticked => {}
+                None => add(list, name),
             }
         }
 
@@ -167,7 +224,12 @@ impl AppTiles {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             for path in new {
-                let icon = program_icon(&path);
+                let program = if path.is_dir() {
+                    main_program(&path)
+                } else {
+                    Some(path.clone())
+                };
+                let icon = program.and_then(|p| program_icon(&p));
                 if sender.send((path, icon)).is_err() {
                     return;
                 }
@@ -184,7 +246,8 @@ fn is_same(a: &str, b: &str) -> bool {
 
 /// Whether a ticked name also counts for this application.
 fn covers(ticked: &str, choice: &Choice) -> bool {
-    let file = choice.program.as_ref().and_then(|p| p.file_stem());
+    let program = choice.program.as_ref().filter(|_| choice.game.is_none());
+    let file = program.and_then(|p| p.file_stem());
     compare(ticked, &choice.name).is_some()
         || file.is_some_and(|f| compare(ticked, &f.to_string_lossy()).is_some())
 }
@@ -204,6 +267,7 @@ fn with_ticked(choices: &[Choice], ticked: &[String]) -> Vec<Choice> {
             all.push(Choice {
                 name: name.clone(),
                 program: None,
+                game: None,
                 is_open: false,
             });
         }
@@ -273,7 +337,7 @@ fn tile(
     let state = match by {
         Some(_) if !is_ticked => "Also included",
         _ if choice.is_open => "Open now",
-        _ => "",
+        _ => choice.game.map_or("", Store::name),
     };
     let at = pos2(centre, rect.top() + 98.0);
     painter.text(
@@ -299,6 +363,7 @@ mod tests {
         let seen = [Choice {
             name: "RuneLite".into(),
             program: Some(r"C:\Games\RuneLite.exe".into()),
+            game: None,
             is_open: true,
         }];
         let mut list = vec!["rune lite".to_owned()];

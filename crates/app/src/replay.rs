@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Align, ComboBox, Label, Layout, RichText, ScrollArea, Ui};
 use slipstream_capture::{WindowInfo, open_windows};
-use slipstream_core::config::{AppMode, Config};
+use slipstream_core::config::Config;
 use slipstream_engine::{Source, State, Status};
 use slipstream_shell::{open_file, show_in_folder};
 use slipstream_win::adapters;
@@ -96,7 +96,7 @@ impl ReplayPage {
             };
             ui.label(RichText::new(word).font(bold(26.0)).color(WHITE));
             ui.add_space(8.0);
-            if config.apps.mode == AppMode::Only {
+            if config.apps.picks_window() {
                 if let Some(app) = controller.followed_app() {
                     let name = RichText::new(shorten(&app, 44)).font(regular(17.0));
                     ui.label(name.color(WHITE));
@@ -239,7 +239,7 @@ impl ReplayPage {
                     "The screen cannot be captured: {reason}. Trying again every few seconds."
                 ));
             }
-            State::WindowClosed if config.apps.mode != AppMode::Only => problems.push(
+            State::WindowClosed if !config.apps.picks_window() => problems.push(
                 "The window has closed. You can still save what was recorded before resuming."
                     .into(),
             ),

@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use slipstream_core::output::validate_output_dir;
 use slipstream_shell::{
-    APP_KEY, Instance, create_shortcut, installed_folder, register, start_menu_folder, unregister,
+    APP_KEY, Instance, Startup, StartupState, create_shortcut, installed_folder, register,
+    start_menu_folder, unregister,
 };
 use slipstream_update::{PROGRAM, Version, swap};
 
@@ -32,6 +33,7 @@ pub struct Places {
     pub app_key: String,
     pub start_menu: PathBuf,
     pub settings: PathBuf,
+    pub startup: Startup,
     pub is_running: fn() -> bool,
 }
 
@@ -41,12 +43,19 @@ impl Places {
             app_key: APP_KEY.into(),
             start_menu: start_menu_folder()?,
             settings: settings_folder()?,
+            startup: Startup::of_this_user(),
             is_running: Instance::is_running,
         })
     }
 
     pub fn installed(&self) -> Option<PathBuf> {
         installed_folder(&self.app_key)
+    }
+
+    /// Whether Windows starts the installed copy.
+    pub fn starts_with_windows(&self) -> bool {
+        let program = self.installed().map(|f| f.join(PROGRAM));
+        program.is_some_and(|p| self.startup.state(&p) == StartupState::On)
     }
 }
 
@@ -92,13 +101,20 @@ pub fn folder_within(picked: PathBuf) -> PathBuf {
     }
 }
 
+/// What an installed copy adds to Windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Extras {
+    pub in_start_menu: bool,
+    pub starts_with_windows: bool,
+}
+
 /// Puts `program` in `folder`, and tells Windows about it if it is to be
 /// installed. Returns the path of the new program.
 pub fn install(
     places: &Places,
     kind: Kind,
     folder: &Path,
-    in_start_menu: bool,
+    extras: Extras,
     program: &[u8],
 ) -> Result<PathBuf, String> {
     validate_output_dir(folder)
@@ -131,11 +147,23 @@ pub fn install(
     register(&places.app_key, &target, &Version::current().to_string())
         .map_err(|e| format!("Windows did not list the program: {}", e.message()))?;
     let shortcut = places.start_menu.join(SHORTCUT);
-    if in_start_menu {
+    if extras.in_start_menu {
         create_shortcut(&shortcut, &target)
             .map_err(|e| format!("The Start menu entry could not be made: {}", e.message()))?;
     } else {
         delete(&shortcut).map_err(|e| format!("The Start menu entry is still there: {e}"))?;
+    }
+    if let Some(old) = &installed {
+        places
+            .startup
+            .turn_off(&old.join(PROGRAM))
+            .map_err(|e| format!("Windows still starts the old copy: {}", e.message()))?;
+    }
+    if extras.starts_with_windows {
+        places
+            .startup
+            .turn_on(&target)
+            .map_err(|e| format!("It will not start with Windows: {}", e.message()))?;
     }
     if let Some(old) = installed.filter(|old| !is_same(old, folder)) {
         // It was moved. What cannot be deleted does no harm.
@@ -150,6 +178,10 @@ pub fn uninstall(places: &Places, with_settings: bool) -> Result<(), String> {
     delete_program(&folder).map_err(|e| format!("The program could not be deleted: {e}"))?;
     delete(&places.start_menu.join(SHORTCUT))
         .map_err(|e| format!("The Start menu entry could not be deleted: {e}"))?;
+    places
+        .startup
+        .turn_off(&folder.join(PROGRAM))
+        .map_err(|e| format!("Windows still tries to start it: {}", e.message()))?;
     if with_settings {
         delete_settings(&places.settings)
             .map_err(|e| format!("The settings could not be deleted: {e}"))?;
@@ -251,6 +283,19 @@ fn delete(path: &Path) -> io::Result<()> {
 pub mod tests {
     use super::*;
 
+    pub const MENU: Extras = Extras {
+        in_start_menu: true,
+        starts_with_windows: false,
+    };
+    const NONE: Extras = Extras {
+        in_start_menu: false,
+        starts_with_windows: false,
+    };
+    const STARTS: Extras = Extras {
+        in_start_menu: false,
+        starts_with_windows: true,
+    };
+
     /// Places in a temporary folder, removed from the registry at the end.
     pub struct TestPlaces {
         pub places: Places,
@@ -265,8 +310,10 @@ pub mod tests {
                 std::fs::create_dir(&folder).unwrap();
                 folder
             };
+            let app_key = format!(r"Software\Slipstream test {name} {}", std::process::id());
             let places = Places {
-                app_key: format!(r"Software\Slipstream test {name} {}", std::process::id()),
+                startup: Startup::within(&app_key),
+                app_key,
                 start_menu: make("menu"),
                 settings: make("settings"),
                 is_running: || false,
@@ -286,34 +333,42 @@ pub mod tests {
         let test = TestPlaces::new("install");
         let (places, dir) = (&test.places, test.dir.path());
         let first = dir.join("One").join("Slipstream");
-        let program = install(places, Kind::Installed, &first, true, b"1").unwrap();
+        let program = install(places, Kind::Installed, &first, MENU, b"1").unwrap();
         assert_eq!(program, first.join(PROGRAM));
         assert_eq!(places.installed().as_ref(), Some(&first));
         assert!(places.start_menu.join(SHORTCUT).exists());
         assert!(is_installed_copy(places, &program));
         assert_eq!(portable_settings(&program), None);
-        assert!(install(places, Kind::Portable, &first, false, b"1").is_err());
+        assert!(install(places, Kind::Portable, &first, NONE, b"1").is_err());
 
         // Over itself, and without the Start menu this time.
-        install(places, Kind::Installed, &first, false, b"2").unwrap();
+        install(places, Kind::Installed, &first, NONE, b"2").unwrap();
         assert_eq!(std::fs::read(&program).unwrap(), b"2");
         assert!(!places.start_menu.join(SHORTCUT).exists());
 
         // Elsewhere. A file that is not Slipstream's stays, and so its folder.
         std::fs::write(first.join("mine.txt"), "").unwrap();
+        install(places, Kind::Installed, &first, STARTS, b"2").unwrap();
+        assert!(places.starts_with_windows());
         let second = dir.join("Two");
-        install(places, Kind::Installed, &second, true, b"3").unwrap();
+        install(places, Kind::Installed, &second, MENU, b"3").unwrap();
         let left: Vec<_> = std::fs::read_dir(&first).unwrap().collect();
         assert_eq!(left.len(), 1);
+        assert_eq!(places.startup.state(&program), StartupState::Off);
+        assert!(!places.starts_with_windows());
+        install(places, Kind::Installed, &second, STARTS, b"3").unwrap();
+        assert!(places.starts_with_windows());
 
         std::fs::write(places.settings.join("config.toml"), "").unwrap();
         uninstall(places, false).unwrap();
         assert!(!second.exists() && !places.start_menu.join(SHORTCUT).exists());
         assert!(places.settings.join("config.toml").exists());
         assert_eq!(places.installed(), None);
+        let state = places.startup.state(&second.join(PROGRAM));
+        assert_eq!(state, StartupState::Off);
         assert!(uninstall(places, true).is_err());
 
-        install(places, Kind::Installed, &second, false, b"4").unwrap();
+        install(places, Kind::Installed, &second, NONE, b"4").unwrap();
         std::fs::create_dir(places.settings.join("projects")).unwrap();
         std::fs::write(places.settings.join("projects").join("a.toml"), "").unwrap();
         std::fs::write(places.settings.join("clip.mp4"), "").unwrap();
@@ -321,7 +376,7 @@ pub mod tests {
         let left: Vec<_> = std::fs::read_dir(&places.settings).unwrap().collect();
         assert_eq!(left.len(), 1);
         std::fs::remove_file(places.settings.join("clip.mp4")).unwrap();
-        install(places, Kind::Installed, &second, false, b"5").unwrap();
+        install(places, Kind::Installed, &second, NONE, b"5").unwrap();
         uninstall(places, true).unwrap();
         assert!(!places.settings.exists() && first.join("mine.txt").exists());
     }
@@ -330,14 +385,14 @@ pub mod tests {
     fn a_portable_copy_leaves_no_trace_in_windows() {
         let test = TestPlaces::new("portable");
         let (places, folder) = (&test.places, test.dir.path().join("Stick"));
-        let program = install(places, Kind::Portable, &folder, true, b"1").unwrap();
+        let program = install(places, Kind::Portable, &folder, MENU, b"1").unwrap();
         assert_eq!(places.installed(), None);
         assert_eq!(std::fs::read_dir(&places.start_menu).unwrap().count(), 0);
         assert_eq!(portable_settings(&program), Some(folder.join(PORTABLE)));
         assert!(!is_installed_copy(places, &program));
-        assert!(install(places, Kind::Installed, &folder, true, b"1").is_err());
+        assert!(install(places, Kind::Installed, &folder, MENU, b"1").is_err());
         for bad in ["", "Slipstream", r"\\server\share", r"C:\a\..\b"] {
-            let result = install(places, Kind::Portable, Path::new(bad), false, b"1");
+            let result = install(places, Kind::Portable, Path::new(bad), NONE, b"1");
             assert!(result.is_err(), "{bad}");
         }
     }

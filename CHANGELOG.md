@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0
+
+- Slipstream can start with Windows, in the tray. Turn it on in Settings, or when you
+  install it
+- Finds your installed games from Steam, Epic and GOG. Under "When to record", choose
+  whether they count, together with either list of apps. New games count by themselves
+- Games have tiles too, so you can tick or untick each of them, even while closed
+
 ## 0.7.1
 
 - Captions appear when the words are said, and sentences stay together

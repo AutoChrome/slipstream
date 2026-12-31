@@ -210,6 +210,10 @@ call, so none of the library's structs have to be described twice.
   settings and projects do unless the user ticks a box. A program cannot delete
   itself, so a copy in the temporary folder does the work and stays there.
 
+Starting with Windows is an entry under `HKEY_CURRENT_USER`, `CurrentVersion\Run`, which
+starts the program with `--hidden`. Windows is the only one to store it, so Settings
+always agree with Task Manager. Uninstalling removes it, but never that of another copy.
+
 ## Updates
 
 - A release on GitHub has `slipstream.exe`, `slipstream-setup.exe` and `update.txt`: the version, size,
@@ -290,6 +294,14 @@ chosen application is closed or opened again.
   mistake. It looks at the names of programs and not at titles, or a web page about a
   game would count as the game. Java programs all have the same name, so for those
   alone the title is used.
+- `games` finds installed games by reading files of Steam and Epic and the registry
+  entries of GOG. It runs on a thread of its own when a program is open that was not
+  there before, and takes under half a second. Nothing is stored.
+- A program counts as a game if it is in a game's folder, whatever it is called. Crash
+  reporters and installers do not, and launchers and servers give way to others.
+- Detected games go with either list. With "only", they count as if ticked, except for
+  those the user unticks. With "except", only they are recorded, unless something ticked
+  is open.
 - An exact name beats a close one, so a launcher gives way to its game, but never in
   the middle of a recording.
 - Applications seen while a list is in use, or while its tiles are on screen, are kept

@@ -1,21 +1,31 @@
 //! Decides whether to record, going by the applications that are open and
 //! where the electricity comes from.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use slipstream_capture::{AppNames, OpenApp, WindowId, open_apps};
 use slipstream_core::app_name::{Match, compare};
-use slipstream_core::config::{AppMode, Config};
+use slipstream_core::config::{AppMode, Apps, Config};
 use slipstream_shell::PowerSource;
+
+use crate::games::{Games, certainty};
 
 /// How often to look for applications, while that matters.
 pub const INTERVAL: Duration = Duration::from_secs(1);
+/// How often to look for installed games at most, when a program is new.
+const GAMES_INTERVAL: Duration = Duration::from_secs(5);
+/// How old the list of games may be when it is shown.
+const GAMES_AGE: Duration = Duration::from_secs(30);
 
 /// Why nothing is recorded, although the user has not paused it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hold {
     Power,
-    /// None of the applications to record is open.
+    /// None of the games and applications to record is open.
     NoApp,
     /// This one must not be recorded.
     Blocked(String),
@@ -26,7 +36,7 @@ impl Hold {
     pub fn status(&self) -> String {
         match self {
             Self::Power => "Waiting for the charger".into(),
-            Self::NoApp => "Waiting for your app".into(),
+            Self::NoApp => "Waiting for an app".into(),
             Self::Blocked(_) => "Paused by an app".into(),
         }
     }
@@ -34,7 +44,7 @@ impl Hold {
     pub fn explanation(&self) -> String {
         match self {
             Self::Power => "This device runs on battery. Recording starts again when you plug it in. You can change that in Settings.".into(),
-            Self::NoApp => "None of your chosen apps is open. Recording starts when you open one. You can change that in Settings.".into(),
+            Self::NoApp => "No game or app that you chose is open. Recording starts when you open one. You can change that in Settings.".into(),
             Self::Blocked(name) => format!("{name} is open, so nothing is recorded until you close it. You can change that in Settings."),
         }
     }
@@ -59,52 +69,76 @@ pub fn decide(
     config: &Config,
     power: PowerSource,
     open: &[OpenApp],
+    games: &Games,
     current: Option<&App>,
     may_switch: bool,
 ) -> Decision {
-    let app = match config.apps.mode {
-        AppMode::Only => choose(&config.apps.only, open, current, may_switch),
-        _ => None,
-    };
+    let apps = &config.apps;
+    let app = apps
+        .picks_window()
+        .then(|| choose(apps, open, games, current, may_switch))
+        .flatten();
     let hold = if config.power.only_plugged_in && power.on_battery {
         // Comes before everything else.
         Some(Hold::Power)
     } else {
-        match config.apps.mode {
-            AppMode::Always => None,
-            AppMode::Only => app.is_none().then_some(Hold::NoApp),
-            AppMode::Except => {
-                let blocked = open.iter().find(|a| fit(&config.apps.except, a).is_some());
-                blocked.map(|a| Hold::Blocked(a.name.clone()))
-            }
-        }
+        let is_unwanted = |a: &&OpenApp| fit(&apps.except, a, games).is_some();
+        let blocked = open
+            .iter()
+            .find(|a| apps.mode == AppMode::Except && is_unwanted(a));
+        let is_waiting = apps.picks_window() && app.is_none();
+        blocked
+            .map(|a| Hold::Blocked(a.name.clone()))
+            .or(is_waiting.then_some(Hold::NoApp))
     };
     Decision { hold, app }
 }
 
-fn fit(wanted: &[String], app: &OpenApp) -> Option<Match> {
-    let names = [Some(&app.name), app.file.as_ref()];
+fn fit(wanted: &[String], app: &OpenApp, games: &Games) -> Option<Match> {
+    // A game's program is often called something else.
+    let game = games.of(&app.program).map(|g| &g.name);
+    let names = [Some(&app.name), app.file.as_ref(), game];
     let names = names.into_iter().flatten();
     names
         .flat_map(|name| wanted.iter().filter_map(|w| compare(w, name)))
         .max()
 }
 
+/// Whether an application is one to record, and how well it fits.
+fn fit_to_record(apps: &Apps, app: &OpenApp, games: &Games) -> Option<Match> {
+    let game = games.of(&app.program).filter(|_| apps.games);
+    // The lists of the other mode do not count.
+    let (only, skipped) = match apps.mode {
+        AppMode::Only => (&apps.only[..], &apps.skipped_games[..]),
+        _ => (&[][..], &[][..]),
+    };
+    let is_skipped = |name: &str| {
+        skipped
+            .iter()
+            .any(|n| compare(n, name) == Some(Match::Same))
+    };
+    let as_game = game
+        .filter(|g| !is_skipped(&g.name))
+        .and_then(|_| certainty(&app.program));
+    fit(only, app, games).max(as_game)
+}
+
 fn choose(
-    wanted: &[String],
+    apps: &Apps,
     open: &[OpenApp],
+    games: &Games,
     current: Option<&App>,
     may_switch: bool,
 ) -> Option<App> {
     let kept = current.and_then(|c| {
         let app = open.iter().find(|a| a.window == c.window)?;
-        Some((c, fit(wanted, app)?))
+        Some((c, fit_to_record(apps, app, games)?))
     });
     // The frontmost of those that fit best, so that a launcher which stays open
     // gives way to its game.
     let mut best: Option<(&OpenApp, Match)> = None;
     for app in open.iter().filter(|a| !a.is_minimised) {
-        if let Some(fit) = fit(wanted, app)
+        if let Some(fit) = fit_to_record(apps, app, games)
             && best.is_none_or(|(_, b)| fit > b)
         {
             best = Some((app, fit));
@@ -131,6 +165,12 @@ fn choose(
 pub struct Watcher {
     names: AppNames,
     looked: Option<Instant>,
+    games: Arc<Games>,
+    /// Looks for games on a thread of its own, as a disk may be asleep.
+    finding: Option<JoinHandle<Games>>,
+    found: Option<Instant>,
+    /// Programs that were open when the games were last looked for.
+    seen: HashSet<PathBuf>,
     #[cfg(test)]
     pretended: Option<Vec<OpenApp>>,
 }
@@ -140,6 +180,10 @@ impl Watcher {
         Self {
             names: AppNames::default(),
             looked: None,
+            games: Arc::default(),
+            finding: None,
+            found: None,
+            seen: HashSet::new(),
             #[cfg(test)]
             pretended: None,
         }
@@ -151,7 +195,43 @@ impl Watcher {
         if let Some(pretended) = &self.pretended {
             return pretended.clone();
         }
-        open_apps(&mut self.names)
+        let open = open_apps(&mut self.names);
+        self.find_games(&open);
+        open
+    }
+
+    /// The installed games, as far as they are known by now.
+    pub fn games(&self) -> Arc<Games> {
+        Arc::clone(&self.games)
+    }
+
+    /// Looks for games again soon, if that was a while ago.
+    pub fn refresh_games(&mut self) {
+        if self.found.is_some_and(|t| t.elapsed() >= GAMES_AGE) {
+            self.seen.clear();
+        }
+    }
+
+    /// Only if a program has been opened that was not there before, which may
+    /// be a game that has just been installed.
+    fn find_games(&mut self, open: &[OpenApp]) {
+        if self.finding.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(Ok(games)) = self.finding.take().map(JoinHandle::join)
+        {
+            self.games = Arc::new(games);
+        }
+        let is_known = open.iter().all(|a| self.seen.contains(&a.program));
+        let is_early = self.found.is_some_and(|t| t.elapsed() < GAMES_INTERVAL);
+        // Tests must not depend on what is installed.
+        if cfg!(test) || self.finding.is_some() || is_early || (is_known && !self.seen.is_empty()) {
+            return;
+        }
+        self.found = Some(Instant::now());
+        self.seen = open.iter().map(|a| a.program.clone()).collect();
+        self.finding = std::thread::Builder::new()
+            .name("game finder".into())
+            .spawn(Games::find)
+            .ok();
     }
 
     pub fn is_due(&self) -> bool {
@@ -161,6 +241,11 @@ impl Watcher {
     #[cfg(test)]
     pub fn pretend(&mut self, open: Vec<OpenApp>) {
         self.pretended = Some(open);
+    }
+
+    #[cfg(test)]
+    pub fn pretend_games(&mut self, games: Games) {
+        self.games = Arc::new(games);
     }
 }
 
@@ -193,7 +278,7 @@ mod tests {
     };
 
     fn run(config: &Config, open: &[OpenApp], current: Option<&App>) -> Decision {
-        decide(config, PLUGGED, open, current, true)
+        decide(config, PLUGGED, open, &Games::default(), current, true)
     }
 
     #[test]
@@ -230,12 +315,86 @@ mod tests {
         let launcher = run(&config, &all, None).app.unwrap();
         assert_eq!(launcher.window, WindowId(1));
         all.push(open(2, "Minecraft", 500));
-        let stays = decide(&config, PLUGGED, &all, Some(&launcher), false);
+        let stays = decide(
+            &config,
+            PLUGGED,
+            &all,
+            &Games::default(),
+            Some(&launcher),
+            false,
+        );
         assert_eq!(stays.app.unwrap(), launcher);
         let game = run(&config, &all, Some(&launcher)).app.unwrap();
         assert_eq!(game.window, WindowId(2));
         all.reverse();
         assert_eq!(run(&config, &all, Some(&game)).app.unwrap(), game);
+    }
+
+    #[test]
+    fn installed_games_count_unless_left_out() {
+        let game = |name: &str, folder: &str| crate::games::Game {
+            name: name.into(),
+            store: crate::games::Store::Steam,
+            folder: folder.into(),
+            program: None,
+        };
+        let games = Games::new(vec![
+            game("LEGO® Star Wars™", r"D:\Games\SW"),
+            game("Tool", r"D:\Games\Tool"),
+        ]);
+        let at = |window, name: &str, program: &str| OpenApp {
+            program: program.into(),
+            ..open(window, name, 100)
+        };
+        let decide = |config: &Config, open: &[OpenApp], current: Option<&App>| {
+            decide(config, PLUGGED, open, &games, current, true)
+        };
+        let launcher = at(1, "Start", r"D:\Games\SW\Launcher.exe");
+        let main = at(2, "SW_DX11", r"d:\games\sw\bin\sw_dx11.exe");
+        let crash = at(3, "Reporter", r"D:\Games\SW\CrashReporter.exe");
+        let tool = at(4, "Tool", r"D:\Games\Tool\tool.exe");
+        let mut config = config(AppMode::Only);
+        let all = [tool.clone(), launcher.clone(), main.clone()];
+        assert_eq!(decide(&config, &all, None).hold, Some(Hold::NoApp));
+        // Its title was ticked, which is not what its program is called.
+        config.apps.only = vec!["LEGO Star Wars".into()];
+        let app = decide(&config, std::slice::from_ref(&main), None)
+            .app
+            .unwrap();
+        assert_eq!(app.window, WindowId(2));
+        config.apps.only.clear();
+
+        config.apps.games = true;
+        config.apps.skipped_games = vec!["tool".into()];
+        let first = decide(&config, &[tool.clone(), launcher], None)
+            .app
+            .unwrap();
+        assert_eq!(first.window, WindowId(1));
+        let then = decide(&config, &all, Some(&first)).app.unwrap();
+        assert_eq!(then.window, WindowId(2));
+        for other in [tool.clone(), crash, open(5, "Notepad", 100)] {
+            assert_eq!(decide(&config, &[other], None).hold, Some(Hold::NoApp));
+        }
+        config.apps.mode = AppMode::Except;
+        config.apps.except = vec!["LEGO Star Wars".into()];
+        let blocked = Some(Hold::Blocked("SW_DX11".into()));
+        let both = [main.clone(), tool.clone()];
+        assert_eq!(decide(&config, &both, None).hold, blocked);
+        // Together with games, only those are recorded. The lists of the other
+        // mode do not matter.
+        config.apps.only = vec!["Notepad".into()];
+        let decision = decide(&config, std::slice::from_ref(&tool), None);
+        assert_eq!(decision.hold, None);
+        assert_eq!(decision.app.unwrap().window, WindowId(4));
+        let notepad = open(5, "Notepad", 100);
+        assert_eq!(
+            decide(&config, std::slice::from_ref(&notepad), None).hold,
+            Some(Hold::NoApp)
+        );
+        // Without them, everything else is.
+        config.apps.games = false;
+        let decision = decide(&config, &[notepad], None);
+        assert_eq!((decision.hold, decision.app), (None, None));
     }
 
     #[test]
@@ -252,7 +411,7 @@ mod tests {
         };
         for mode in [AppMode::Always, AppMode::Only, AppMode::Except] {
             config.apps.mode = mode;
-            let decision = decide(&config, battery, &all, None, true);
+            let decision = decide(&config, battery, &all, &Games::default(), None, true);
             assert_eq!(decision.hold, Some(Hold::Power));
         }
         config.apps.mode = AppMode::Always;

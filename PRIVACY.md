@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Last changed on 30 December 2026.*
+*Last changed on 31 December 2026.*
 
 Slipstream is a replay recorder and video editor that runs on your own PC. It has no
 servers, no accounts, no advertising and no telemetry. The people who make it never
@@ -10,6 +10,8 @@ receive your recordings, your settings or anything about how you use it.
 
 - Recordings of your screen, of sound and of your microphone, and your projects and
   settings.
+- The names of your installed games. Slipstream reads them from the files of Steam, Epic
+  and GOG on your PC, if you use the lists of apps in Settings.
 - Access to the services you connect, such as Google or Discord. Windows encrypts it for
   your Windows account.
 

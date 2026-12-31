@@ -13,13 +13,13 @@ use slipstream_update::Version;
 
 use crate::AnyError;
 use crate::install::{
-    Kind, Places, folder_within, install, is_installed_copy, suggested_folder, uninstall,
+    Extras, Kind, Places, folder_within, install, is_installed_copy, suggested_folder, uninstall,
 };
 use crate::settings::ask_for_folder;
 use crate::theme::{self, SIGN_BLUE, WHITE, bold, regular};
 use crate::widgets::main_button;
 
-const SIZE: [f32; 2] = [640.0, 500.0];
+pub const SIZE: [f32; 2] = [640.0, 540.0];
 
 /// Asks how and where to install the program at `setup`, and does it.
 pub fn run(setup: &Path) -> Result<(), AnyError> {
@@ -97,7 +97,7 @@ pub struct InstallPage {
     kind: Kind,
     /// For the installed and the portable kind.
     folders: [String; 2],
-    in_start_menu: bool,
+    extras: Extras,
     picked: Option<Receiver<Option<PathBuf>>>,
     error: Option<String>,
     /// The new program, once it is there.
@@ -109,11 +109,14 @@ impl InstallPage {
         let folder = |kind| suggested_folder(kind, &places).display().to_string();
         Self {
             installed: places.installed(),
+            extras: Extras {
+                in_start_menu: true,
+                starts_with_windows: places.starts_with_windows(),
+            },
             folders: [folder(Kind::Installed), folder(Kind::Portable)],
             places,
             program,
             kind: Kind::Installed,
-            in_start_menu: true,
             picked: None,
             error: None,
             done: None,
@@ -199,7 +202,9 @@ impl InstallPage {
             });
             if self.kind == Kind::Installed {
                 ui.add_space(8.0);
-                ui.checkbox(&mut self.in_start_menu, "Add to the Start menu");
+                ui.checkbox(&mut self.extras.in_start_menu, "Add to the Start menu");
+                let starts = &mut self.extras.starts_with_windows;
+                ui.checkbox(starts, "Start with Windows, in the tray");
                 if let Some(old) = &self.installed {
                     let text = format!("Replaces the copy in {}", old.display());
                     ui.add(Label::new(RichText::new(text).weak()).truncate());
@@ -210,13 +215,7 @@ impl InstallPage {
 
     fn go(&mut self) {
         let folder = PathBuf::from(self.folder().trim());
-        let result = install(
-            &self.places,
-            self.kind,
-            &folder,
-            self.in_start_menu,
-            &self.program,
-        );
+        let result = install(&self.places, self.kind, &folder, self.extras, &self.program);
         match result {
             Ok(program) => self.done = Some(program),
             Err(e) => self.error = Some(e),
@@ -249,7 +248,7 @@ impl InstallPage {
             ui.add(Label::new(program.display().to_string()).wrap());
             ui.add_space(6.0);
             let text = match self.kind {
-                Kind::Installed if self.in_start_menu => {
+                Kind::Installed if self.extras.in_start_menu => {
                     "You can find it in the Start menu. The setup file is no longer needed."
                 }
                 Kind::Installed => "The setup file is no longer needed.",

@@ -23,7 +23,7 @@ use slipstream_update::Release;
 
 use crate::clips;
 use crate::controller::{Controller, UiMessage};
-use crate::install::{Kind, install, tests::TestPlaces};
+use crate::install::{Extras, Kind, install, tests::TestPlaces};
 use crate::setup::{InstallPage, UninstallPage};
 use crate::theme;
 use crate::updater::UpdateState;
@@ -136,7 +136,7 @@ fn drag(harness: &mut Harness<'_>, from: Pos2, to: Pos2) {
 fn setup_harness<'a>(mut show: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a> {
     let mut is_new = true;
     let mut harness = Harness::builder()
-        .with_size(vec2(640.0, 500.0))
+        .with_size(Vec2::from(crate::setup::SIZE))
         .with_max_steps(8)
         .build_ui(move |ui| {
             if std::mem::take(&mut is_new) {
@@ -154,7 +154,14 @@ fn setup_harness<'a>(mut show: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a> {
 fn setup_installs_and_uninstalls() {
     let test = TestPlaces::new("ui");
     let old = test.dir.path().join("Old");
-    install(&test.places, Kind::Installed, &old, false, b"old").unwrap();
+    install(
+        &test.places,
+        Kind::Installed,
+        &old,
+        Extras::default(),
+        b"old",
+    )
+    .unwrap();
     let mut page = InstallPage::new(test.places.clone(), b"new".to_vec());
     let mut harness = setup_harness(|ui| page.show(ui));
     harness.get_by_label("Add to the Start menu");
@@ -188,12 +195,14 @@ fn setup_installs_and_uninstalls() {
     // Install over the old copy, which is suggested.
     let mut page = InstallPage::new(test.places.clone(), b"new".to_vec());
     let mut harness = setup_harness(|ui| page.show(ui));
+    click(&mut harness, "Start with Windows, in the tray");
+    picture(&mut harness, "setup-starts.png");
     click(&mut harness, "Install");
     harness.get_by_label("Slipstream is installed");
     drop(harness);
     assert_eq!(std::fs::read(old.join("slipstream.exe")).unwrap(), b"new");
     let shortcut = test.places.start_menu.join("Slipstream.lnk");
-    assert!(shortcut.exists());
+    assert!(shortcut.exists() && test.places.starts_with_windows());
 
     let mut page = UninstallPage::new(test.places.clone());
     let mut harness = setup_harness(|ui| page.show(ui));
@@ -1323,6 +1332,117 @@ fn moments_are_bookmarked() {
 
 #[test]
 #[ignore = "records a window for a few seconds, and needs a GPU"]
+fn installed_games_are_recorded_and_windows_can_start_it() {
+    use crate::games::{Game, Games, Store};
+    use slipstream_shell::StartupState;
+    let setup = Setup::new();
+    let controller = &setup.controller;
+    let game = |name: &str, store, folder: &str| {
+        let folder = setup.dir.path().join(folder);
+        std::fs::create_dir(&folder).unwrap();
+        Game {
+            name: name.into(),
+            store,
+            folder,
+            program: None,
+        }
+    };
+    let games = vec![
+        game("Space Farm", Store::Steam, "farm"),
+        game("Castle Builder Deluxe Edition", Store::Epic, "castle"),
+        game("Old Dungeon", Store::Gog, "dungeon"),
+    ];
+    let mut windows = slipstream_capture::open_apps(&mut Default::default());
+    windows.retain(|a| !a.is_minimised);
+    let mut open = windows.into_iter().max_by_key(|a| a.area).unwrap();
+    (open.name, open.file) = ("UE Shipping".into(), Some("shipping".into()));
+    open.program = games[0].folder.join("shipping.exe");
+    controller.pretend_games(Games::new(games));
+    controller.pretend_open(vec![open.clone()]);
+    controller.power_changed(slipstream_shell::PowerSource::default());
+
+    let mut closed = Closed::Dismissed;
+    let mut harness = setup.harness(&mut closed, vec2(1280.0, 1300.0));
+    let is = |state: State| move |_: &Harness<'_>| controller.status().state == state;
+    click(&mut harness, "Settings");
+    let starts = "Start in the tray when you sign in";
+    assert_eq!(controller.startup_state(), StartupState::Off);
+    click(&mut harness, starts);
+    assert_eq!(controller.startup_state(), StartupState::On);
+    // It needs no applying.
+    assert!(harness.query_by_label("Apply changes").is_none());
+    picture(&mut harness, "startup.png");
+    click(&mut harness, starts);
+    assert_eq!(controller.startup_state(), StartupState::Off);
+    let key = format!(r"Software\Slipstream test {}", std::process::id());
+    slipstream_shell::unregister(&key).unwrap();
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Apps")
+        .click();
+    harness.run_steps(4);
+    let entry = "Only for chosen apps";
+    harness.get_all_by_label(entry).last().unwrap().click();
+    harness.run_steps(4);
+    let ticked = |h: &Harness<'_>, name: &str| {
+        let tile = h.get_by_role_and_label(Role::CheckBox, name);
+        tile.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    harness.get_by_label("3 found");
+    // The program is not there a second time.
+    assert!(harness.query_by_label("UE Shipping").is_none());
+    assert!(!ticked(&harness, "Space Farm"));
+    click(
+        &mut harness,
+        "Also record every game from Steam, Epic and GOG",
+    );
+    assert!(ticked(&harness, "Space Farm"));
+    click(&mut harness, "Old Dungeon");
+    assert!(!ticked(&harness, "Old Dungeon"));
+    settle(&mut harness, 200);
+    picture(&mut harness, "games.png");
+    click(&mut harness, "Apply changes");
+    wait_for(&mut harness, "replay", is(State::Recording));
+    let source = slipstream_engine::Source::Window(open.window);
+    assert_eq!(controller.source(), source);
+    let saved = Config::load(&setup.config).unwrap().apps;
+    assert!(saved.games && saved.only.is_empty());
+    assert_eq!(saved.skipped_games, ["Old Dungeon"]);
+
+    click(&mut harness, "Space Farm");
+    click(&mut harness, "Apply changes");
+    wait_for(&mut harness, "pause", is(State::Paused));
+
+    // The other list has the same choice, and ticks of its own.
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Apps")
+        .click();
+    harness.run_steps(4);
+    let entry = "Except for chosen apps";
+    harness.get_all_by_label(entry).last().unwrap().click();
+    harness.run_steps(4);
+    harness.get_by_label("Only record games from Steam, Epic and GOG");
+    assert!(!ticked(&harness, "Space Farm") && !ticked(&harness, "Old Dungeon"));
+    click(&mut harness, "Old Dungeon");
+    settle(&mut harness, 200);
+    picture(&mut harness, "games-except.png");
+    click(&mut harness, "Apply changes");
+    wait_for(&mut harness, "replay", is(State::Recording));
+    assert_eq!(controller.source(), source);
+    let mut other = open.clone();
+    other.program = setup.dir.path().join("dungeon").join("old.exe");
+    controller.pretend_open(vec![open, other]);
+    wait_for(&mut harness, "pause", is(State::Paused));
+    controller.pretend_open(vec![]);
+    wait_for(&mut harness, "no game", |_| {
+        controller.hold() == Some(crate::watch::Hold::NoApp)
+    });
+    drop(harness);
+    controller.stop();
+}
+
+#[test]
+#[ignore = "records a window for a few seconds, and needs a GPU"]
 fn recording_follows_the_chosen_apps() {
     let setup = Setup::new();
     let controller = &setup.controller;
@@ -1399,7 +1519,7 @@ fn recording_follows_the_chosen_apps() {
     harness.get_by_label("Test Game 2");
     controller.pretend_open(vec![]);
     wait_for(&mut harness, "pause", is(State::Paused));
-    harness.get_by_label_contains("None of your chosen apps is open");
+    harness.get_by_label_contains("No game or app that you chose is open");
     settle(&mut harness, 300);
     picture(&mut harness, "apps-waiting.png");
 

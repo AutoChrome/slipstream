@@ -11,7 +11,7 @@ use eframe::egui::{
 use slipstream_audio::AudioSource;
 use slipstream_core::config::{AppMode, Apps, Codec, Config, MAX_BUFFER_SECS, Resolution};
 use slipstream_core::hotkey::{Hotkey, TalkKey};
-use slipstream_shell::pick_folder;
+use slipstream_shell::{StartupState, pick_folder};
 use slipstream_update::Version;
 
 use crate::app_tiles::AppTiles;
@@ -54,6 +54,9 @@ pub struct SettingsPage {
     is_opening: bool,
     shows_licences: bool,
     sound_devices: SoundDevices,
+    /// Windows keeps this one, so it takes effect without applying.
+    startup: Option<StartupState>,
+    startup_error: Option<String>,
     old: Option<OldClips>,
 }
 
@@ -69,11 +72,13 @@ impl SettingsPage {
             key_error: None,
             is_choosing_talk_key: false,
             picked_folder: None,
-            app_tiles: AppTiles::default(),
+            app_tiles: AppTiles::with_games(),
             sound_tiles: AppTiles::default(),
             is_opening: false,
             shows_licences: false,
             sound_devices: SoundDevices::default(),
+            startup: None,
+            startup_error: None,
             old: None,
         }
     }
@@ -85,6 +90,8 @@ impl SettingsPage {
         self.is_opening = true;
         self.shows_licences = false;
         self.old = None;
+        self.startup = None;
+        self.startup_error = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui, controller: &Controller) {
@@ -157,6 +164,10 @@ impl SettingsPage {
                          your clips is sent, and nothing is installed until you say so.",
                     );
             });
+        });
+
+        section(ui, "Starting", |ui| {
+            row(ui, "Start with Windows", |ui| self.startup(ui, controller));
         });
 
         section(ui, "Replay", |ui| {
@@ -476,6 +487,24 @@ impl SettingsPage {
         }
     }
 
+    fn startup(&mut self, ui: &mut Ui, controller: &Controller) {
+        let state = *self
+            .startup
+            .get_or_insert_with(|| controller.startup_state());
+        let mut starts = state == StartupState::On;
+        let text = "Start in the tray when you sign in";
+        if ui.checkbox(&mut starts, text).changed() {
+            self.startup_error = controller.start_with_windows(starts).err();
+            self.startup = None;
+        }
+        if let Some(error) = &self.startup_error {
+            let colour = ui.visuals().error_fg_color;
+            ui.label(RichText::new(error).color(colour));
+        } else if state == StartupState::Blocked {
+            ui.label(RichText::new("Turned off in Windows' startup apps").weak());
+        }
+    }
+
     fn when_to_record(&mut self, ui: &mut Ui, controller: &Controller) {
         row(ui, "Apps", |ui| {
             let modes = [AppMode::Always, AppMode::Only, AppMode::Except];
@@ -485,6 +514,24 @@ impl SettingsPage {
                 AppMode::Except => "Except for chosen apps".into(),
             });
         });
+        if self.draft.apps.mode != AppMode::Always {
+            row(ui, "Detected games", |ui| {
+                // What it does to the list differs.
+                let text = if self.draft.apps.mode == AppMode::Only {
+                    "Also record every game from Steam, Epic and GOG"
+                } else {
+                    "Only record games from Steam, Epic and GOG"
+                };
+                ui.checkbox(&mut self.draft.apps.games, text)
+                    .on_hover_text("Finds the games installed on this PC, also those you install later. For games from elsewhere, tick them below.");
+                let found = match self.app_tiles.games(controller) {
+                    0 => "None found".into(),
+                    1 => "1 found".into(),
+                    n => format!("{n} found"),
+                };
+                ui.label(RichText::new(found).weak());
+            });
+        }
         if controller.power().has_battery {
             row(ui, "On battery", |ui| {
                 choice(

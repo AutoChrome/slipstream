@@ -34,7 +34,7 @@ Download `slipstream-setup.exe` from the
 it. It asks for a folder, and whether you want Slipstream:
 
 - **Installed:** Windows lists it with your other apps, where you can uninstall it.
-  It can add itself to the Start menu. No administrator is needed.
+  It can add itself to the Start menu and start with Windows. No administrator is needed.
 - **Portable:** the program, its settings and projects stay together in one folder.
 
 Windows may warn that the publisher is unknown, because the program has no paid

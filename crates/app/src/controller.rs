@@ -14,14 +14,15 @@ use slipstream_editor::{Export, ExportSettings, Progress};
 use slipstream_engine::{Event, Picture, Replay, ReplaySettings, SavedClip, Source, State, Status};
 use slipstream_project::Project;
 use slipstream_shell::{
-    Action, Bindings, Clock, PowerSource, Shell, TrayState, local_time, power_source, total_ram,
-    videos_folder,
+    Action, Bindings, Clock, PowerSource, Shell, Startup, StartupState, TrayState, local_time,
+    power_source, total_ram, videos_folder,
 };
 use slipstream_update::Version;
 use slipstream_win::now;
 
 use crate::accounts::Accounts;
 use crate::app_tiles::Choice;
+use crate::games::Games;
 use crate::known_apps::KnownApps;
 use crate::sharing::{self, Folders, Outcome, Sharing, Task};
 use crate::updater::{Host, UpdateState, Updater};
@@ -80,6 +81,9 @@ struct Inner {
     shell: Shell,
     current: Mutex<Current>,
     ui: Sender<UiMessage>,
+    startup: Startup,
+    /// Asked at the start, as it changes when the file is renamed.
+    program: PathBuf,
     export: Mutex<Option<Export>>,
     accounts: Mutex<Accounts>,
     watcher: Mutex<Watcher>,
@@ -144,6 +148,12 @@ impl Controller {
                 restart: false,
             }),
             ui,
+            startup: if cfg!(test) {
+                Startup::within(&format!(r"Software\Slipstream test {}", std::process::id()))
+            } else {
+                Startup::of_this_user()
+            },
+            program: std::env::current_exe()?,
             export: Mutex::new(None),
             window: Mutex::new(None),
             updater: OnceLock::new(),
@@ -422,6 +432,7 @@ impl Controller {
             .map(|a| Choice {
                 name: a.name.clone(),
                 program: Some(a.program.clone()),
+                game: None,
                 is_open: open.iter().any(|o| o.name == a.name),
             })
             .collect();
@@ -430,11 +441,35 @@ impl Controller {
                 choices.push(Choice {
                     name: app.name,
                     program: Some(app.program),
+                    game: None,
                     is_open: true,
                 });
             }
         }
         choices
+    }
+
+    /// As above, with the installed games by the names their stores give them.
+    pub fn app_and_game_choices(&self) -> Vec<Choice> {
+        lock(&self.0.watcher).refresh_games();
+        let choices = self.app_choices();
+        let games = lock(&self.0.watcher).games();
+        with_games(choices, &games)
+    }
+
+    /// Whether Windows starts this copy.
+    pub fn startup_state(&self) -> StartupState {
+        self.0.startup.state(&self.0.program)
+    }
+
+    pub fn start_with_windows(&self, starts: bool) -> Result<(), String> {
+        let (startup, program) = (&self.0.startup, &self.0.program);
+        let result = if starts {
+            startup.turn_on(program)
+        } else {
+            startup.turn_off(program)
+        };
+        result.map_err(|e| format!("Windows did not accept that: {}", e.message()))
     }
 
     pub fn forget_app(&self, name: &str) {
@@ -444,6 +479,11 @@ impl Controller {
     #[cfg(test)]
     pub fn pretend_open(&self, open: Vec<slipstream_capture::OpenApp>) {
         lock(&self.0.watcher).pretend(open);
+    }
+
+    #[cfg(test)]
+    pub fn pretend_games(&self, games: Games) {
+        lock(&self.0.watcher).pretend_games(games);
     }
 
     pub fn power_changed(&self, power: PowerSource) {
@@ -457,12 +497,14 @@ impl Controller {
     /// are open. A recording to a file is finished and kept.
     fn follow(&self) {
         let looks = self.current().config.apps.mode != AppMode::Always;
-        let open = if looks {
-            let open = lock(&self.0.watcher).look();
+        let (open, games) = if looks {
+            let mut watcher = lock(&self.0.watcher);
+            let (open, games) = (watcher.look(), watcher.games());
+            drop(watcher);
             lock(&self.0.known_apps).note(&open);
-            open
+            (open, games)
         } else {
-            vec![]
+            Default::default()
         };
         let is_recording = self.status().recording.is_some();
         let (hold, was_active) = {
@@ -471,6 +513,7 @@ impl Controller {
                 &current.config,
                 current.power,
                 &open,
+                &games,
                 current.app.as_ref(),
                 !is_recording,
             );
@@ -525,7 +568,7 @@ impl Controller {
     /// A window that has closed will not come back, so return to the screen.
     fn leave_closed_window(&self) {
         let config = self.config();
-        if config.apps.mode != AppMode::Only {
+        if !config.apps.picks_window() {
             self.set_source(Source::Screen(config.capture.screen));
         }
     }
@@ -767,7 +810,7 @@ impl Controller {
     pub fn set_source(&self, source: Source) {
         let mut current = self.current();
         // Then the open applications decide.
-        if current.config.apps.mode == AppMode::Only {
+        if current.config.apps.picks_window() {
             return;
         }
         if let Source::Screen(name) = &source
@@ -873,6 +916,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Puts games in place of their programs.
+fn with_games(mut choices: Vec<Choice>, games: &Games) -> Vec<Choice> {
+    let mut all: Vec<Choice> = vec![];
+    for game in games.list() {
+        // The same one may be there from two stores.
+        if all.iter().any(|c| c.name == game.name) {
+            continue;
+        }
+        let is_own = |c: &Choice| {
+            let owner = c.program.as_ref().and_then(|p| games.of(p));
+            owner.is_some_and(|g| g.name == game.name)
+        };
+        let is_open = choices.iter().any(|c| c.is_open && is_own(c));
+        choices.retain(|c| !is_own(c));
+        all.push(Choice {
+            name: game.name.clone(),
+            program: Some(game.program.as_ref().unwrap_or(&game.folder).clone()),
+            game: Some(game.store),
+            is_open,
+        });
+    }
+    choices.retain(|c| !all.iter().any(|g| g.name == c.name));
+    all.append(&mut choices);
+    all
+}
+
 /// Loads the settings. A damaged file is kept under another name, so that the
 /// next save does not destroy it.
 fn load(path: &Path) -> (Config, Option<Notice>) {
@@ -932,7 +1001,7 @@ fn tray_state(config: &Config, status: &Status, hold: Option<&Hold>) -> TrayStat
         State::Starting | State::Recording => ("Slipstream: replay is on", true, true),
         State::Paused if hold.is_some() => match hold {
             Some(Hold::Power) => ("Slipstream: paused until you plug in", false, false),
-            Some(Hold::NoApp) => ("Slipstream: waiting for your app", false, false),
+            Some(Hold::NoApp) => ("Slipstream: waiting for a game or app", false, false),
             _ => ("Slipstream: paused while an app is open", false, false),
         },
         State::Paused => ("Slipstream: replay is paused", false, false),

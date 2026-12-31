@@ -13,6 +13,7 @@ mod clips;
 mod controller;
 mod editor;
 mod format;
+mod games;
 mod icons;
 mod install;
 mod known_apps;
