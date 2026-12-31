@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "encoder-probe"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-core",
  "slipstream-encode",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "record"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-buffer",
  "slipstream-capture",
@@ -2919,7 +2919,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "release"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom",
@@ -3204,7 +3204,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slipstream"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-audio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "nnnoiseless",
  "proptest",
@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-buffer"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "proptest",
  "slipstream-core",
@@ -3252,7 +3252,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-capture"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-core",
  "slipstream-win",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "proptest",
  "serde",
@@ -3273,7 +3273,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-editor"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-audio",
  "slipstream-core",
@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-encode"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-core",
  "slipstream-win",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-engine"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-audio",
  "slipstream-buffer",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-library"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-core",
  "slipstream-media",
@@ -3324,7 +3324,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-media"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "image",
  "slipstream-audio",
@@ -3339,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-mp4"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "mp4-atom",
  "proptest",
@@ -3351,7 +3351,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-net"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "tempfile",
  "thiserror 2.0.27",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-project"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "proptest",
  "serde",
@@ -3372,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-publish"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "getrandom",
  "serde",
@@ -3385,7 +3385,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-shell"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-core",
  "windows 0.101.0",
@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-speech"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "cc",
  "nnnoiseless",
@@ -3407,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-update"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -3420,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-win"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "slipstream-core",
  "windows 0.101.0",
